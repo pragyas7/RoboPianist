@@ -22,7 +22,7 @@
         </default>
         
         <default class="gantry">
-            <joint damping="100" armature="5.0" limited="true"/>
+            <joint damping="100" stiffness="0" armature="5.0" limited="true"/>
             <position kp="3000" forcerange="-2000 2000"/> 
         </default>
         

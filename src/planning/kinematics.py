@@ -74,14 +74,18 @@ class HandKinematics:
         return pos, mat, J
 
     def solve_wrist_target(self, midi_pitch: int, finger: int, is_left_hand: bool) -> np.ndarray:
+        from src.fingering.constraints import FINGER_X_REST
         k_loc = self.piano.get_key_location(midi_pitch)
-        x = k_loc.center_x
-        # Heuristics for Gantry base position
+        offset_x = FINGER_X_REST.get(int(finger), 0.0)
+        if is_left_hand:
+            offset_x = -offset_x
+        x = k_loc.center_x - offset_x
         if self.is_shadow:
-            y = -0.25
+            y = -0.508
+            z = 0.095
         else:
             y = -0.18 if finger == 1 else -0.22
-        z = 0.12
+            z = 0.12
         return np.array([x, y, z])
 
     def generate_trajectory(self, annotated_events: List[Dict]) -> List[Dict]:
@@ -90,8 +94,15 @@ class HandKinematics:
             new_e = e.copy()
             fingers = new_e.get('fingering', [])
             pitches = new_e.get('pitches', [])
-            if fingers and pitches:
-                wt = self.solve_wrist_target(pitches[0], fingers[0], is_left_hand=(new_e.get('staff') == 2))
+            is_lh = (new_e.get('staff') == 2)
+            assigned = [
+                (int(p), int(f))
+                for p, f in zip(pitches, fingers)
+                if f is not None
+            ]
+            if assigned:
+                targets = [self.solve_wrist_target(p, f, is_left_hand=is_lh) for p, f in assigned]
+                wt = np.mean(targets, axis=0)
                 new_e['wrist_target'] = wt.tolist()
             else:
                 new_e['wrist_target'] = None

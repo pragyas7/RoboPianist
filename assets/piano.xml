@@ -1,9 +1,12 @@
 
 <mujoco model="piano_88">
   <default>
-    <geom rgba="0.9 0.9 0.9 1" type="box"/>
-    <!-- Keys are slide joints with spring return -->
-    <joint type="slide" axis="0 0 -1" limited="true" range="0 0.012" damping="0.5" stiffness="1000" armature="0.001"/>
+    <!-- contype 2, conaffinity 0: keys collide with fingertips, not with each other.
+         Adjacent key boxes overlap, and key-key contacts used to blow up the solver. -->
+    <geom rgba="0.9 0.9 0.9 1" type="box" contype="2" conaffinity="0"
+          friction="0.8 0.005 0.0001" solref="0.02 1" solimp="0.9 0.95 0.001"/>
+    <!-- Keys are slide joints with spring return. Soft enough for a fingertip to bottom them. -->
+    <joint type="slide" axis="0 0 -1" limited="true" range="0 0.012" damping="2.0" stiffness="200" armature="0.001" solreflimit="0.002 1" solimplimit="0.99 0.999 0.0001"/>
   </default>
   <worldbody>
 

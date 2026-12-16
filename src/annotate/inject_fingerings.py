@@ -98,7 +98,8 @@ def _inject_fingerings_into_events(events: List[JsonEvent]) -> List[JsonEvent]:
 
     Events are not modified in-place; a new list of dicts is returned.
     """
-    solver = DPSolver()
+    rh_solver = DPSolver(hand="right")
+    lh_solver = DPSolver(hand="left")
 
     # Separate by staff, preserving indices
     rh_indices: List[int] = []
@@ -120,8 +121,8 @@ def _inject_fingerings_into_events(events: List[JsonEvent]) -> List[JsonEvent]:
     #   - "pitches": List[int]
     #   - "onset_sec": float
     # Extra fields are ignored.
-    rh_fingerings: List[List[int]] = solver.solve(rh_events) if rh_events else []
-    lh_fingerings: List[List[int]] = solver.solve(lh_events) if lh_events else []
+    rh_fingerings = rh_solver.solve(rh_events) if rh_events else []
+    lh_fingerings = lh_solver.solve(lh_events) if lh_events else []
 
     # Re-inject fingerings into a new event list, preserving original order
     result: List[JsonEvent] = []

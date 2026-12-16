@@ -1,20 +1,11 @@
-command.txt
-model.md
-progress.md
-read.md
 .venv/
 __pycache__/
 *.py[cod]
+.DS_Store
 .claude/
-FINAL_STATUS.md
-IMPLEMENTATION_SUMMARY.md
-README.mdthird_party/mujoco_menagerie/
 third_party/mujoco_menagerie/
-README
-third_party/mujoco_menagerie/
-
-# local-only
-README.md
 data/processed/
+docs/archive/
+outputs/
 sim_debug.txt
 sim_output*.txt

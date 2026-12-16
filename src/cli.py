@@ -1,0 +1,161 @@
+"""Unified CLI for RoboPianist / CHORD.
+
+Subcommands:
+    plan     Parse MusicXML -> 2/3-staff sharing -> rolled chords -> Viterbi DP -> Layer C JSON
+    play     Play a plan JSON in MuJoCo (interactive viewer or headless)
+    confirm  Verify key-by-key accuracy and render score/played stereo WAVs
+    render   Render offscreen 3D Shadow Hand video with live 88-key HUD + concert grand WAV
+    bench    Run the 11-piece progressive virtuoso benchmark ladder
+    eval     Run quantitative fingering evaluation (built-in pedagogy suite + optional PIG dataset)
+
+Usage:
+    python -m src.cli plan data/raw/bach-minuet-in-g-major-bwv-anh-114.mxl --out data/processed/bach_plan.json --roll-chords
+    python -m src.cli confirm data/processed/bach_plan.json --hands both
+    python -m src.cli render data/processed/bach_plan.json --out outputs/bach.webp --hands both
+    python -m src.cli bench --tier 3
+    python -m src.cli eval
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import List, Optional
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="robopianist",
+        description="Bimanual Shadow Hand piano planning, MuJoCo execution, and evaluation.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_plan = sub.add_parser("plan", help="Parse MusicXML and generate an annotated bimanual plan JSON.")
+    p_plan.add_argument("infile", help="Input .mxl / .musicxml score path")
+    p_plan.add_argument("--out", required=True, help="Output plan JSON path")
+    p_plan.add_argument("--roll-chords", action="store_true", help="Roll wide chords & explicit arpeggios.")
+
+    p_play = sub.add_parser("play", help="Play a plan JSON in MuJoCo.")
+    p_play.add_argument("plan", help="Input plan JSON path")
+    p_play.add_argument("--hands", choices=("right", "left", "both"), default="both")
+    p_play.add_argument("--no-viewer", action="store_true", help="Run headless without opening MuJoCo viewer.")
+
+    p_conf = sub.add_parser("confirm", help="Confirm key-by-key accuracy and export score/played WAVs.")
+    p_conf.add_argument("plan", help="Input plan JSON path")
+    p_conf.add_argument("--hands", choices=("right", "left", "both"), default="both")
+
+    p_ren = sub.add_parser("render", help="Render offscreen 3D Shadow Hand video with HUD + stereo WAV.")
+    p_ren.add_argument("plan", help="Input plan JSON path")
+    p_ren.add_argument("--out", required=True, help="Output video path (.mp4 or .webp)")
+    p_ren.add_argument("--hands", choices=("right", "left", "both"), default="both")
+    p_ren.add_argument("--fps", type=int, default=30)
+    p_ren.add_argument("--width", type=int, default=960)
+    p_ren.add_argument("--height", type=int, default=540)
+    p_ren.add_argument("--max-seconds", type=float, default=None)
+
+    p_bench = sub.add_parser("bench", help="Run the 11-piece progressive benchmark ladder.")
+    p_bench.add_argument("--tier", choices=("1", "2", "3", "all"), default="all")
+    p_bench.add_argument("--full", action="store_true", help="Run full-length pieces instead of excerpts.")
+
+    p_eval = sub.add_parser("eval", help="Run quantitative fingering accuracy evaluation.")
+    p_eval.add_argument("--pig-dir", default=None, help="Optional directory of Nakamura PIG dataset .txt files.")
+
+    p_train = sub.add_parser("train-rl", help="Train a residual RL policy on BimanualPianoResidualEnv.")
+    p_train.add_argument("--mxl", default="data/raw/chopin-etude-op10-no12-in-c-minor-revolutionary.mxl")
+    p_train.add_argument("--window", nargs=2, type=float, default=[8.8, 10.8])
+    p_train.add_argument("--iters", type=int, default=6)
+    p_train.add_argument("--pop", type=int, default=4)
+    p_train.add_argument("--out", default="outputs/residual_policy.npz")
+
+    p_tune = sub.add_parser("tune-dp", help="Optimize Viterbi DP fingering cost weights.")
+    p_tune.add_argument("--trials", type=int, default=20)
+    p_tune.add_argument("--pig-dir", default=None)
+
+    p_show = sub.add_parser("showcase", help="Generate interactive HTML concert showcase gallery.")
+    p_show.add_argument("--out", default="outputs/showcase.html")
+
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "plan":
+        from scripts.run_pipeline import run as run_pipeline
+
+        run_pipeline(args.infile, args.out, roll_chords=args.roll_chords)
+        return 0
+
+    if args.command == "play":
+        from src.control.player import HandPlayer, load_events
+
+        events = load_events(args.plan)
+        res = HandPlayer().play(events, viewer=not args.no_viewer, hands=args.hands)
+        print(
+            f"Played {res.duration:.2f}s | strikes={len(res.strikes)} | "
+            f"strays={len(res.strays)} | hand_collisions={res.hand_collisions} | "
+            f"layer_a_qp_steps={res.layer_a_qp_steps}"
+        )
+        return 0
+
+    if args.command == "confirm":
+        from scripts.confirm_play import confirm
+
+        return confirm(args.plan, hands=args.hands)
+
+    if args.command == "render":
+        from scripts.render_video import render_plan_video
+
+        render_plan_video(
+            args.plan,
+            args.out,
+            hands=args.hands,
+            fps=args.fps,
+            width=args.width,
+            height=args.height,
+            max_seconds=args.max_seconds,
+        )
+        return 0
+
+    if args.command == "bench":
+        from scripts.benchmark_ladder import main as bench_main
+
+        bench_argv = ["--tier", args.tier] + (["--full"] if args.full else [])
+        sys.argv = ["benchmark_ladder.py"] + bench_argv
+        bench_main()
+        return 0
+
+    if args.command == "eval":
+        from scripts.eval_fingering import main as eval_main
+
+        eval_argv = (["--pig-dir", args.pig_dir] if args.pig_dir else [])
+        sys.argv = ["eval_fingering.py"] + eval_argv
+        eval_main()
+        return 0
+
+    if args.command == "train-rl":
+        from scripts.train_residual_rl import build_excerpt_events, train_es
+
+        evs = build_excerpt_events(args.mxl, (args.window[0], args.window[1]))
+        train_es(evs, iters=args.iters, pop_size=args.pop, out_path=args.out)
+        return 0
+
+    if args.command == "tune-dp":
+        from scripts.tune_dp_weights import tune_weights
+
+        tune_weights(trials=args.trials, pig_dir=args.pig_dir)
+        return 0
+
+    if args.command == "showcase":
+        from scripts.build_showcase import build_showcase
+
+        build_showcase(args.out)
+        return 0
+
+    parser.error(f"Unknown command: {args.command}")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

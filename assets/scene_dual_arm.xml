@@ -1,0 +1,117 @@
+<mujoco model="piano_dual_7dof_arms">
+  <!--
+    Hardware-plausible Dual 7-DOF Articulated Robot Arms + 88-Key Piano Scene.
+    Replaces floating Cartesian gantries with two Panda/KUKA-style 7-DOF serial
+    manipulators mounted behind the keyboard bench, each terminating at a 6-DOF
+    wrist/palm end-effector frame (`rh_ee_site` and `lh_ee_site`) capable of
+    covering the full 1.22m 88-key piano keyboard.
+  -->
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>
+
+  <default>
+    <joint damping="1.5" armature="0.05"/>
+    <position kp="2500" kv="75" forcerange="-250 250"/>
+  </default>
+
+  <include file="piano.xml"/>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.08 0.11 0.16" rgb2="0.02 0.03 0.05" width="256" height="256"/>
+    <material name="arm_metal" rgba="0.82 0.84 0.88 1" specular="0.6" shininess="0.5"/>
+    <material name="arm_joint" rgba="0.22 0.25 0.30 1" specular="0.4"/>
+    <material name="rh_palm_mat" rgba="0.95 0.72 0.20 1"/>
+    <material name="lh_palm_mat" rgba="0.20 0.76 0.95 1"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0.65 -0.8 1.6" dir="0 0.3 -1" diffuse="0.9 0.9 0.9"/>
+    <geom name="floor" type="plane" pos="0.65 -0.3 -0.45" size="2.5 2.5 0.05" rgba="0.10 0.13 0.18 1"/>
+
+    <!-- Right 7-DOF Articulated Robot Arm (mounted at x=0.92, y=-0.62) -->
+    <body name="rh_arm_base" pos="0.92 -0.62 0.02">
+      <geom type="cylinder" size="0.06 0.04" material="arm_joint"/>
+      <body name="rh_link1" pos="0 0 0.06">
+        <joint name="rh_j1" type="hinge" axis="0 0 1" range="-2.9 2.9"/>
+        <geom type="capsule" fromto="0 0 0 0 0 0.14" size="0.038" material="arm_metal"/>
+        <body name="rh_link2" pos="0 0 0.14">
+          <joint name="rh_j2" type="hinge" axis="1 0 0" range="-1.8 1.8"/>
+          <geom type="capsule" fromto="0 0 0 0 0 0.36" size="0.034" material="arm_metal"/>
+          <body name="rh_link3" pos="0 0 0.36">
+            <joint name="rh_j3" type="hinge" axis="0 0 1" range="-2.9 2.9"/>
+            <geom type="sphere" size="0.040" material="arm_joint"/>
+            <body name="rh_link4" pos="0 0 0.04">
+              <joint name="rh_j4" type="hinge" axis="1 0 0" range="-2.6 2.6"/>
+              <geom type="capsule" fromto="0 0 0 0 0.36 0" size="0.030" material="arm_metal"/>
+              <body name="rh_link5" pos="0 0.36 0">
+                <joint name="rh_j5" type="hinge" axis="0 1 0" range="-2.9 2.9"/>
+                <geom type="sphere" size="0.034" material="arm_joint"/>
+                <body name="rh_link6" pos="0 0.04 0">
+                  <joint name="rh_j6" type="hinge" axis="1 0 0" range="-2.0 2.0"/>
+                  <geom type="capsule" fromto="0 0 0 0 0.14 0" size="0.024" material="arm_metal"/>
+                  <body name="rh_link7" pos="0 0.14 0">
+                    <joint name="rh_j7" type="hinge" axis="0 0 1" range="-2.9 2.9"/>
+                    <geom name="rh_ee_palm" type="box" size="0.042 0.048 0.012" pos="0 0.05 0" material="rh_palm_mat"/>
+                    <site name="rh_ee_site" pos="0 0.05 0" size="0.010" rgba="1 0.8 0.1 1"/>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+
+    <!-- Left 7-DOF Articulated Robot Arm (mounted at x=0.38, y=-0.62) -->
+    <body name="lh_arm_base" pos="0.38 -0.62 0.02">
+      <geom type="cylinder" size="0.06 0.04" material="arm_joint"/>
+      <body name="lh_link1" pos="0 0 0.06">
+        <joint name="lh_j1" type="hinge" axis="0 0 1" range="-2.9 2.9"/>
+        <geom type="capsule" fromto="0 0 0 0 0 0.14" size="0.038" material="arm_metal"/>
+        <body name="lh_link2" pos="0 0 0.14">
+          <joint name="lh_j2" type="hinge" axis="1 0 0" range="-1.8 1.8"/>
+          <geom type="capsule" fromto="0 0 0 0 0 0.36" size="0.034" material="arm_metal"/>
+          <body name="lh_link3" pos="0 0 0.36">
+            <joint name="lh_j3" type="hinge" axis="0 0 1" range="-2.9 2.9"/>
+            <geom type="sphere" size="0.040" material="arm_joint"/>
+            <body name="lh_link4" pos="0 0 0.04">
+              <joint name="lh_j4" type="hinge" axis="1 0 0" range="-2.6 2.6"/>
+              <geom type="capsule" fromto="0 0 0 0 0.36 0" size="0.030" material="arm_metal"/>
+              <body name="lh_link5" pos="0 0.36 0">
+                <joint name="lh_j5" type="hinge" axis="0 1 0" range="-2.9 2.9"/>
+                <geom type="sphere" size="0.034" material="arm_joint"/>
+                <body name="lh_link6" pos="0 0.04 0">
+                  <joint name="lh_j6" type="hinge" axis="1 0 0" range="-2.0 2.0"/>
+                  <geom type="capsule" fromto="0 0 0 0 0.14 0" size="0.024" material="arm_metal"/>
+                  <body name="lh_link7" pos="0 0.14 0">
+                    <joint name="lh_j7" type="hinge" axis="0 0 1" range="-2.9 2.9"/>
+                    <geom name="lh_ee_palm" type="box" size="0.042 0.048 0.012" pos="0 0.05 0" material="lh_palm_mat"/>
+                    <site name="lh_ee_site" pos="0 0.05 0" size="0.010" rgba="0.1 0.8 1 1"/>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <position name="a_rh_j1" joint="rh_j1"/>
+    <position name="a_rh_j2" joint="rh_j2"/>
+    <position name="a_rh_j3" joint="rh_j3"/>
+    <position name="a_rh_j4" joint="rh_j4"/>
+    <position name="a_rh_j5" joint="rh_j5"/>
+    <position name="a_rh_j6" joint="rh_j6"/>
+    <position name="a_rh_j7" joint="rh_j7"/>
+
+    <position name="a_lh_j1" joint="lh_j1"/>
+    <position name="a_lh_j2" joint="lh_j2"/>
+    <position name="a_lh_j3" joint="lh_j3"/>
+    <position name="a_lh_j4" joint="lh_j4"/>
+    <position name="a_lh_j5" joint="lh_j5"/>
+    <position name="a_lh_j6" joint="lh_j6"/>
+    <position name="a_lh_j7" joint="lh_j7"/>
+  </actuator>
+</mujoco>

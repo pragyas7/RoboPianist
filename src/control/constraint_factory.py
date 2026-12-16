@@ -1,4 +1,6 @@
 # src/control/constraint_factory.py
+from __future__ import annotations
+
 import numpy as np
 from scipy import sparse
 from typing import List, Optional 

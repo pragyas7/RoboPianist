@@ -1,0 +1,365 @@
+"""Gymnasium-compatible Residual RL environment wrapping bimanual HandPlayer.
+
+The DP fingering planner + IK + Layer A QP safety shield provides a strong
+nominal controller (`action = 0` plays at ~95-100% key accuracy). An RL policy
+outputs bounded low-dimensional residual corrections on top of the nominal
+controller to learn micro-timing, fast-passage transitions, and virtuoso
+ornaments without learning piano playing from scratch.
+
+Observation space (float32, shape=(110,)):
+  - [0:6]    RH gantry (tx, ty, tz, vx, vy, vz)
+  - [6:12]   LH gantry (tx, ty, tz, vx, vy, vz)
+  - [12:22]  Next upcoming intended key targets (5 RH + 5 LH normalized MIDI)
+  - [22:110] 88 normalized piano key depressions (`qpos / KEY_DOWN` clipped [0, 1.5])
+
+Action space (float32, shape=(16,), range=[-1, 1]):
+  - [0:3]    RH gantry residual (d_tx, d_ty, d_tz) scaled by `gantry_residual_m`
+  - [3:8]    RH per-finger press curl residual (f1..f5) scaled by `finger_residual_rad`
+  - [8:11]   LH gantry residual (d_tx, d_ty, d_tz) scaled by `gantry_residual_m`
+  - [11:16]  LH per-finger press curl residual (f1..f5) scaled by `finger_residual_rad`
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import mujoco
+import numpy as np
+
+from src.control.player import (
+    KEY_DOWN,
+    TY_NOMINAL,
+    TZ_HOVER,
+    HandPlayer,
+    ScheduledNote,
+    load_events,
+    schedule_notes,
+)
+
+try:
+    import gymnasium as gym
+    from gymnasium import spaces as gym_spaces
+
+    _BASE_ENV = gym.Env
+    _HAS_GYM = True
+except ImportError:  # pragma: no cover - lightweight fallback when gymnasium is not installed
+    _BASE_ENV = object
+    _HAS_GYM = False
+
+
+@dataclass
+class _SimpleBox:
+    """Minimal Gym-compatible Box space when `gymnasium` is not installed."""
+
+    low: np.ndarray
+    high: np.ndarray
+    shape: Tuple[int, ...]
+    dtype: Any = np.float32
+
+    def sample(self, rng: Optional[np.random.Generator] = None) -> np.ndarray:
+        gen = rng or np.random.default_rng()
+        return gen.uniform(self.low, self.high).astype(self.dtype)
+
+    def contains(self, x: np.ndarray) -> bool:
+        arr = np.asarray(x)
+        return arr.shape == self.shape and bool(np.all(arr >= self.low) and np.all(arr <= self.high))
+
+
+def _make_box(low: float, high: float, shape: Tuple[int, ...]) -> Any:
+    if _HAS_GYM:
+        return gym_spaces.Box(low=low, high=high, shape=shape, dtype=np.float32)
+    return _SimpleBox(
+        low=np.full(shape, low, dtype=np.float32),
+        high=np.full(shape, high, dtype=np.float32),
+        shape=shape,
+        dtype=np.float32,
+    )
+
+
+class BimanualPianoResidualEnv(_BASE_ENV):
+    """Residual RL environment on top of RoboPianist's bimanual MuJoCo controller."""
+
+    OBS_DIM = 110
+    ACT_DIM = 16
+
+    def __init__(
+        self,
+        events: Optional[Sequence[dict]] = None,
+        plan_path: Optional[str] = None,
+        hands: str = "both",
+        control_hz: float = 50.0,
+        gantry_residual_m: float = 0.008,
+        finger_residual_rad: float = 0.08,
+        scene_path: Optional[str] = None,
+        randomize_physics: bool = False,
+    ) -> None:
+        if events is None and plan_path is not None:
+            events = load_events(plan_path)
+        if not events:
+            raise ValueError("Provide either `events` or `plan_path` with at least one event.")
+
+        self.events = [dict(e) for e in events]
+        self.hands = hands
+        self.control_hz = float(control_hz)
+        self.gantry_residual_m = float(gantry_residual_m)
+        self.finger_residual_rad = float(finger_residual_rad)
+        self.randomize_physics = bool(randomize_physics)
+        self.player = HandPlayer(model_path=scene_path)
+        self._base_key_stiff = {
+            midi: float(self.player.model.jnt_stiffness[
+                mujoco.mj_name2id(self.player.model, mujoco.mjtObj.mjOBJ_JOINT, f"k{midi}")
+            ])
+            for midi in self.player._key_q
+        }
+        self._base_act_gain = self.player.model.actuator_gainprm[:, 0].copy()
+
+        self.observation_space = _make_box(-10.0, 10.0, (self.OBS_DIM,))
+        self.action_space = _make_box(-1.0, 1.0, (self.ACT_DIM,))
+
+        self._dt = float(self.player.model.opt.timestep)
+        self._substeps = max(1, int(round(1.0 / (self.control_hz * self._dt))))
+        self._has_gravity = float(np.linalg.norm(self.player.model.opt.gravity)) > 1e-6
+
+        self._t = 0.0
+        self._duration = 1.0
+        self._active_arms = []
+        self._intended_notes: List[ScheduledNote] = []
+        self._intended_pitches: set[int] = set()
+        self._matched_note_idxs: set[int] = set()
+        self._held_down: set[int] = set()
+        self._total_strikes = 0
+        self._total_hits = 0
+        self._total_strays = 0
+        self._total_collisions = 0
+        self._rng = np.random.default_rng()
+
+    def reset(
+        self,
+        *,
+        seed: Optional[int] = None,
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[np.ndarray, Dict[str, Any]]:
+        if seed is not None:
+            self._rng = np.random.default_rng(seed)
+        if options and "events" in options:
+            self.events = [dict(e) for e in options["events"]]
+
+        use_rh = self.hands in ("right", "both")
+        use_lh = self.hands in ("left", "both") and self.player.lh is not None
+        rh_notes = schedule_notes(self.events, staff=1) if use_rh else []
+        lh_notes = schedule_notes(self.events, staff=2) if use_lh else []
+
+        mujoco.mj_resetData(self.player.model, self.player.data)
+        if self.randomize_physics:
+            # Domain randomization: perturb key spring stiffness (+/-10%) and actuator gain (+/-8%)
+            stiff_scale = float(self._rng.uniform(0.90, 1.10))
+            gain_scale = float(self._rng.uniform(0.92, 1.08))
+            for midi, base_k in self._base_key_stiff.items():
+                jid = mujoco.mj_name2id(self.player.model, mujoco.mjtObj.mjOBJ_JOINT, f"k{midi}")
+                if jid >= 0:
+                    self.player.model.jnt_stiffness[jid] = base_k * stiff_scale
+            self.player._counterweight_keys_for_gravity()
+            for aid in range(self.player.model.nu):
+                name = mujoco.mj_id2name(self.player.model, mujoco.mjtObj.mjOBJ_ACTUATOR, aid) or ""
+                if name.startswith(("rh_A_", "lh_A_")):
+                    g = float(self._base_act_gain[aid]) * gain_scale
+                    self.player.model.actuator_gainprm[aid, 0] = g
+                    self.player.model.actuator_biasprm[aid, 1] = -g
+        self._active_arms = []
+        end_times: List[float] = []
+        if use_rh and rh_notes:
+            _, dur_rh = self.player.rh.init_run(rh_notes)
+            self.player.rh.write_initial_state()
+            end_times.append(dur_rh)
+            self._active_arms.append(self.player.rh)
+        else:
+            park_tx = float(self.player.rh._joint_range[self.player.rh._gantry_map["tx"]][1])
+            self.player.rh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
+            self.player.rh._joints = self.player.rh._idle_joints()
+            self.player.rh.write_initial_state()
+        if self.player.lh is not None:
+            if use_lh and lh_notes:
+                _, dur_lh = self.player.lh.init_run(lh_notes)
+                self.player.lh.write_initial_state()
+                end_times.append(dur_lh)
+                self._active_arms.append(self.player.lh)
+            else:
+                park_tx = float(self.player.lh._joint_range[self.player.lh._gantry_map["tx"]][0])
+                self.player.lh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
+                self.player.lh._joints = self.player.lh._idle_joints()
+                self.player.lh.write_initial_state()
+
+        mujoco.mj_forward(self.player.model, self.player.data)
+        self._duration = max(end_times) if end_times else 0.5
+        self._t = 0.0
+        self._intended_notes = sorted(rh_notes + lh_notes, key=lambda n: (n.onset, n.pitch))
+        self._intended_pitches = {n.pitch for n in self._intended_notes}
+        self._matched_note_idxs = set()
+        self._held_down = set()
+        self._total_strikes = 0
+        self._total_hits = 0
+        self._total_strays = 0
+        self._total_collisions = 0
+
+        return self._get_obs(), self._info()
+
+    def _apply_residual(self, arm, act_slice: np.ndarray) -> None:
+        g_off = act_slice[:3] * self.gantry_residual_m
+        f_off = act_slice[3:8] * self.finger_residual_rad
+        gantry_cmd = arm._gantry + g_off
+        joints_cmd = dict(arm._joints)
+        p = arm.prefix
+        finger_j_map = {
+            0: f"{p}_THJ5",
+            1: f"{p}_FFJ3",
+            2: f"{p}_MFJ3",
+            3: f"{p}_RFJ3",
+            4: f"{p}_LFJ3",
+        }
+        for i, jn in finger_j_map.items():
+            if jn in joints_cmd:
+                joints_cmd[jn] = float(joints_cmd[jn] + f_off[i])
+        arm._command(gantry_cmd, joints_cmd)
+
+    def step(
+        self, action: np.ndarray
+    ) -> Tuple[np.ndarray, float, bool, bool, Dict[str, Any]]:
+        act = np.clip(np.asarray(action, dtype=np.float32).reshape(self.ACT_DIM), -1.0, 1.0)
+        rh_act = act[:8]
+        lh_act = act[8:16]
+        use_both = (
+            self.player.rh in self._active_arms
+            and self.player.lh is not None
+            and self.player.lh in self._active_arms
+        )
+
+        step_hits = 0
+        step_strays = 0
+        step_collisions = 0
+
+        for _ in range(self._substeps):
+            if self._t >= self._duration:
+                break
+
+            rh_hover = False
+            lh_hover = False
+            if use_both:
+                rh_x = float(self.player.data.qpos[self.player.rh._joint_q[self.player.rh._gantry_map["tx"]]])
+                lh_x = float(self.player.data.qpos[self.player.lh._joint_q[self.player.lh._gantry_map["tx"]]])
+                if (rh_x - lh_x) < 0.085:
+                    rh_busy = any(self.player.rh._active[f] is not None for f in range(1, 6))
+                    lh_busy = any(self.player.lh._active[f] is not None for f in range(1, 6))
+                    if not rh_busy:
+                        rh_hover = True
+                    elif not lh_busy:
+                        lh_hover = True
+
+            for arm in self._active_arms:
+                arm.step_control(
+                    self._t,
+                    self._dt,
+                    prefer_hover=(rh_hover if arm is self.player.rh else lh_hover),
+                )
+                if np.any(rh_act if arm is self.player.rh else lh_act):
+                    self._apply_residual(arm, rh_act if arm is self.player.rh else lh_act)
+
+            if self.player.lh is not None and self.player.lh not in self._active_arms:
+                self.player.lh._command(self.player.lh._gantry, self.player.lh._joints)
+            if self.player.rh not in self._active_arms:
+                self.player.rh._command(self.player.rh._gantry, self.player.rh._joints)
+
+            if self._has_gravity:
+                self.player.data.qfrc_applied[:] = 0.0
+                self.player.data.qfrc_applied[self.player._arm_dofs] = self.player.data.qfrc_bias[
+                    self.player._arm_dofs
+                ]
+
+            mujoco.mj_step(self.player.model, self.player.data)
+
+            if (
+                self.player._rh_palm_gid >= 0
+                and self.player._lh_palm_gid >= 0
+                and self.player.data.ncon > 0
+            ):
+                for ci in range(self.player.data.ncon):
+                    c = self.player.data.contact[ci]
+                    if (c.geom1 == self.player._rh_palm_gid and c.geom2 == self.player._lh_palm_gid) or (
+                        c.geom1 == self.player._lh_palm_gid and c.geom2 == self.player._rh_palm_gid
+                    ):
+                        step_collisions += 1
+                        break
+
+            for arm in self._active_arms:
+                arm.observe_after_step()
+
+            for midi, qadr in self.player._key_q.items():
+                depth = float(self.player.data.qpos[qadr])
+                if depth >= KEY_DOWN:
+                    if midi not in self._held_down:
+                        self._held_down.add(midi)
+                        self._total_strikes += 1
+                        matched_idx = None
+                        for idx, note in enumerate(self._intended_notes):
+                            if idx in self._matched_note_idxs:
+                                continue
+                            if note.pitch == midi and (note.onset - 0.06) <= self._t <= (note.release + 0.16):
+                                matched_idx = idx
+                                break
+                        if matched_idx is not None:
+                            self._matched_note_idxs.add(matched_idx)
+                            step_hits += 1
+                            self._total_hits += 1
+                        elif midi not in self._intended_pitches:
+                            step_strays += 1
+                            self._total_strays += 1
+                elif depth < 0.002:
+                    self._held_down.discard(midi)
+
+            self._t += self._dt
+
+        self._total_collisions += step_collisions
+        action_pen = 0.02 * float(np.sum(act * act))
+        reward = float(step_hits * 1.0 - step_strays * 2.0 - step_collisions * 5.0 - action_pen)
+        terminated = bool(self._t >= self._duration)
+        truncated = False
+        return self._get_obs(), reward, terminated, truncated, self._info()
+
+    def _get_obs(self) -> np.ndarray:
+        obs = np.zeros(self.OBS_DIM, dtype=np.float32)
+        d = self.player.data
+        # RH gantry pos + vel
+        rh = self.player.rh
+        for i, axis in enumerate(("tx", "ty", "tz")):
+            obs[i] = float(d.qpos[rh._joint_q[rh._gantry_map[axis]]])
+            obs[3 + i] = float(d.qvel[rh._joint_dof[rh._gantry_map[axis]]]) * 0.2
+        # LH gantry pos + vel
+        if self.player.lh is not None:
+            lh = self.player.lh
+            for i, axis in enumerate(("tx", "ty", "tz")):
+                obs[6 + i] = float(d.qpos[lh._joint_q[lh._gantry_map[axis]]])
+                obs[9 + i] = float(d.qvel[lh._joint_dof[lh._gantry_map[axis]]]) * 0.2
+        # Next 5 upcoming RH + 5 upcoming LH notes normalized to [0, 1]
+        up_rh = [n.pitch for n in self._intended_notes if n.staff == 1 and n.onset >= self._t - 0.05][:5]
+        up_lh = [n.pitch for n in self._intended_notes if n.staff == 2 and n.onset >= self._t - 0.05][:5]
+        for i, p in enumerate(up_rh):
+            obs[12 + i] = (p - 21.0) / 87.0
+        for i, p in enumerate(up_lh):
+            obs[17 + i] = (p - 21.0) / 87.0
+        # 88 key depressions normalized by KEY_DOWN
+        for midi in range(21, 109):
+            qadr = self.player._key_q.get(midi)
+            if qadr is not None:
+                obs[22 + (midi - 21)] = float(np.clip(d.qpos[qadr] / KEY_DOWN, 0.0, 1.5))
+        return obs
+
+    def _info(self) -> Dict[str, Any]:
+        return {
+            "time": round(self._t, 4),
+            "duration": round(self._duration, 4),
+            "hits": self._total_hits,
+            "planned": len(self._intended_notes),
+            "strikes": self._total_strikes,
+            "strays": self._total_strays,
+            "hand_collisions": self._total_collisions,
+        }

@@ -1,0 +1,188 @@
+"""Tests covering Parts 3, 4, and 5:
+- Part 3: Raw MusicXML <pedal> marks, dynamic hairpins, grace notes, rubato,
+          explicit <arpeggiate/> rolling, and Standard MIDI File export.
+- Part 4: Joint 2-staff chord hand-sharing and quantitative fingering evaluation.
+- Part 5: Unified CLI parsing and Gymnasium-compatible BimanualPianoResidualEnv.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+
+import music21 as m21
+import numpy as np
+
+from scripts.eval_fingering import evaluate_suite
+from src.audio.piano_synth import write_midi_file
+from src.cli import build_parser
+from src.fingering.dp_solver import expand_rolled_chords, redistribute_two_staff_chords
+from src.ingest.parse_musicxml import extract_note_table, extract_pedal_marks
+from src.rl.env import BimanualPianoResidualEnv
+
+
+def test_part3_musicality_and_midi():
+    # Raw <pedal> marks + hairpin velocity variation on Winter Wind
+    mxl = "data/raw/etude-op25-no11-in-a-minor-winter-wind-f-chopin.mxl"
+    if os.path.exists(mxl):
+        score = m21.converter.parse(mxl)
+        peds = extract_pedal_marks(score, musicxml_path=mxl)
+        assert len(peds) > 50, f"Expected >50 composer pedal intervals, got {len(peds)}"
+        notes = extract_note_table(score)
+        vels = {n.velocity for n in notes}
+        assert len(vels) >= 15, f"Expected rich hairpin velocity levels, got {len(vels)}"
+
+    # Explicit <arpeggiate/> rolling on a compact triad
+    ev = [{
+        "onset_sec": 0.5,
+        "pitches": [60, 64, 67],
+        "arpeggiate": True,
+        "notes": [
+            {"pitch_midi": 60, "onset_sec": 0.5, "duration_sec": 0.5},
+            {"pitch_midi": 64, "onset_sec": 0.5, "duration_sec": 0.5},
+            {"pitch_midi": 67, "onset_sec": 0.5, "duration_sec": 0.5},
+        ],
+    }]
+    rolled = expand_rolled_chords(ev, hand="right")
+    assert len(rolled) == 3
+    assert [r["pitches"] for r in rolled] == [[60], [64], [67]]
+    assert rolled[0]["onset_sec"] < rolled[1]["onset_sec"] < rolled[2]["onset_sec"]
+
+    # Standard MIDI File export
+    with tempfile.NamedTemporaryFile(suffix=".mid") as tf:
+        write_midi_file(
+            tf.name,
+            [(0.0, 60, 88, 0.35), (0.4, 64, 96, 0.75)],
+            pedal_intervals=[(0.0, 0.7)],
+        )
+        raw = open(tf.name, "rb").read()
+        assert raw[:4] == b"MThd" and b"MTrk" in raw and len(raw) > 50
+
+
+def test_part4_bimanual_sharing_and_eval():
+    # RH has unplayable 16-semitone chord while LH is idle -> LH takes lowest note
+    rh = [{
+        "onset_sec": 0.5,
+        "staff": 1,
+        "pitches": [55, 64, 71],
+        "notes": [
+            {"pitch_midi": p, "onset_sec": 0.5, "duration_sec": 0.5, "staff": 1}
+            for p in [55, 64, 71]
+        ],
+    }]
+    lh = []
+    rh2, lh2, n_shared = redistribute_two_staff_chords(rh, lh)
+    assert n_shared == 1
+    assert rh2[0]["pitches"] == [64, 71]
+    assert lh2[0]["pitches"] == [55]
+
+    # Built-in quantitative pedagogy suite via src.eval.metrics
+    rows = evaluate_suite()
+    tot_ex = sum(r["notes_exact"] for r in rows)
+    tot_n = sum(r["notes_total"] for r in rows)
+    acc = tot_ex / max(1, tot_n)
+    assert acc >= 0.90, f"Expected >=90% pedagogy agreement, got {acc:.1%}"
+    assert all(r["legal_pct"] == 100.0 for r in rows)
+
+
+def test_part5_cli_and_residual_rl_env():
+    # CLI argument parser checks
+    parser = build_parser()
+    for argv in [
+        ["plan", "in.mxl", "--out", "out.json", "--roll-chords"],
+        ["confirm", "out.json", "--hands", "both"],
+        ["render", "out.json", "--out", "out.webp", "--fps", "24"],
+        ["bench", "--tier", "3"],
+        ["eval"],
+    ]:
+        ns = parser.parse_args(argv)
+        assert ns.command == argv[0]
+
+    # Residual RL environment smoke test (zero action reproduces nominal bimanual playing)
+    events = [
+        {"onset_sec": 0.35, "staff": 2, "pitches": [48], "fingering": [5],
+         "notes": [{"pitch_midi": 48, "duration_sec": 0.3}]},
+        {"onset_sec": 0.35, "staff": 1, "pitches": [72], "fingering": [1],
+         "notes": [{"pitch_midi": 72, "duration_sec": 0.3}]},
+        {"onset_sec": 0.75, "staff": 2, "pitches": [55], "fingering": [1],
+         "notes": [{"pitch_midi": 55, "duration_sec": 0.3}]},
+        {"onset_sec": 0.75, "staff": 1, "pitches": [76], "fingering": [3],
+         "notes": [{"pitch_midi": 76, "duration_sec": 0.3}]},
+    ]
+    env = BimanualPianoResidualEnv(events=events, hands="both", control_hz=25.0)
+    obs, info = env.reset(seed=42)
+    assert obs.shape == (env.OBS_DIM,) and obs.dtype == np.float32
+
+    total_reward = 0.0
+    terminated = False
+    steps = 0
+    while not terminated and steps < 200:
+        obs, reward, terminated, truncated, info = env.step(np.zeros(env.ACT_DIM, dtype=np.float32))
+        total_reward += reward
+        steps += 1
+        assert not truncated
+
+    assert terminated, "Episode should terminate at end of score"
+    assert info["hits"] == 4, f"Zero-action nominal policy should hit all 4 notes, got {info}"
+    assert info["strays"] == 0, f"Zero-action nominal policy should have 0 strays, got {info}"
+    assert info["hand_collisions"] == 0
+    assert total_reward >= 3.5, f"Expected high positive reward, got {total_reward}"
+
+
+def test_advanced_tracks_rl_midi_hinged_dualarm():
+    from scripts.confirm_play import _match, _planned_notes
+    from src.control.dual_arm_ik import DualArmWholeBodyController
+    from src.control.player import HandPlayer
+    from src.ingest.parse_musicxml import parse_score
+    from src.rl.policy import ResidualMLPPolicy
+
+    # 1. ResidualMLPPolicy save/load + exact zero-action init
+    pol = ResidualMLPPolicy(obs_dim=110, act_dim=16, hidden_dim=32, seed=1)
+    assert np.allclose(pol.act(np.ones(110, dtype=np.float32)), 0.0)
+    with tempfile.NamedTemporaryFile(suffix=".npz") as tf:
+        pol.save(tf.name)
+        pol2 = ResidualMLPPolicy.load(tf.name)
+        assert np.allclose(pol.get_params(), pol2.get_params())
+
+    # 2. Direct .mid ingestion + melody voicing
+    with tempfile.NamedTemporaryFile(suffix=".mid") as tf:
+        write_midi_file(tf.name, [(0.0, 48, 80, 0.4), (0.0, 60, 80, 0.4), (0.0, 67, 80, 0.4)])
+        sc = parse_score(tf.name)
+        nt = extract_note_table(sc)
+        assert len(nt) >= 3
+
+    # 3. Hinged-key piano lever execution under Earth gravity
+    events = [
+        {"onset_sec": 0.35, "staff": 2, "pitches": [48], "fingering": [5],
+         "notes": [{"pitch_midi": 48, "duration_sec": 0.3}]},
+        {"onset_sec": 0.35, "staff": 1, "pitches": [72], "fingering": [1],
+         "notes": [{"pitch_midi": 72, "duration_sec": 0.3}]},
+    ]
+    hp = HandPlayer(model_path="assets/scene_shadow_hinged.xml")
+    res = hp.play(events, viewer=False, hands="both")
+    planned, _ = _planned_notes(events, hands="both")
+    matched, missed, _ = _match(planned, res.strikes)
+    assert len(matched) == 2 and not missed and not res.strays
+
+    # 4. Dual 7-DOF articulated robot arms OSQP whole-body IK tracking
+    ctrl = DualArmWholeBodyController()
+    tr = ctrl.track_waypoints(
+        [np.array([0.80, -0.22, 0.14]), np.array([0.92, -0.20, 0.13])],
+        [np.array([0.46, -0.22, 0.14]), np.array([0.34, -0.20, 0.13])],
+        steps_per_waypoint=100,
+    )
+    assert tr.joint_limit_violations == 0
+    assert tr.rh_rms_mm < 15.0 and tr.lh_rms_mm < 15.0, tr
+    assert tr.min_ee_separation_mm > 80.0
+
+
+if __name__ == "__main__":
+    test_part3_musicality_and_midi()
+    print("Part 3 tests PASSED")
+    test_part4_bimanual_sharing_and_eval()
+    print("Part 4 tests PASSED")
+    test_part5_cli_and_residual_rl_env()
+    print("Part 5 tests PASSED")
+    test_advanced_tracks_rl_midi_hinged_dualarm()
+    print("Advanced tracks (RL policy, MIDI, hinged keys, dual 7-DOF arm IK) PASSED")
+    print("\nALL PART 3/4/5 & ADVANCED TRACK TESTS PASSED")

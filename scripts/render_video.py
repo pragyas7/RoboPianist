@@ -1,0 +1,326 @@
+"""Offscreen MuJoCo video + synced concert-grand audio renderer.
+
+Renders the articulated Shadow Hand(s) playing a plan with live pressed-key
+highlighting and stereo physical-modeling piano audio (with dynamics + sustain).
+
+Outputs:
+  - `.mp4` (H.264 + AAC synced audio) automatically if `ffmpeg` is on PATH.
+  - Otherwise outputs an animated `.webp` + synced `.wav` + hero `.png` frame
+    via Pillow (zero external binaries needed) and prints the one-line ffmpeg
+    mux command if you later install ffmpeg.
+
+Example:
+    PYTHONPATH=. python scripts/render_video.py \
+        data/processed/burgmuller.json --hands both --out outputs/burgmuller.mp4
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Dict, List, Optional, Tuple
+
+import mujoco
+import numpy as np
+from PIL import Image, ImageDraw
+
+sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
+
+from src.audio.piano_synth import SR as PIANO_SR, render_piano_audio, write_stereo_wav
+from src.control.player import KEY_DOWN, HandPlayer, estimate_sustain_pedal, load_events
+
+
+def _draw_hud(
+    frame: np.ndarray,
+    t: float,
+    duration: float,
+    pressed_states: Dict[int, Tuple[float, bool]],
+    pedal_down: bool,
+    upcoming_notes: Optional[List[Tuple[float, float, int, bool]]] = None,
+    roll_horizon: float = 1.6,
+) -> np.ndarray:
+    """Composite an 88-key live mini-keyboard + Synthesia falling-note preview + sustain HUD."""
+    img = Image.fromarray(frame)
+    draw = ImageDraw.Draw(img, "RGBA")
+    w, h = img.size
+    hud_h = max(46, int(h * 0.10))
+    y0 = h - hud_h
+    draw.rectangle([0, y0, w, h], fill=(12, 16, 24, 215))
+
+    # Draw 52 white keys + 36 black keys across the bottom HUD strip
+    kb_x0, kb_x1 = 16, w - 150
+    kb_y0, kb_y1 = y0 + 8, h - 10
+    white_midis = [m for m in range(21, 109) if (m % 12) not in (1, 3, 6, 8, 10)]
+    wk_w = (kb_x1 - kb_x0) / len(white_midis)
+    wk_x: Dict[int, float] = {}
+    key_spans: Dict[int, Tuple[float, float]] = {}
+    for idx, m in enumerate(white_midis):
+        x = kb_x0 + idx * wk_w
+        wk_x[m] = x
+        key_spans[m] = (x + 1, x + wk_w - 2)
+        alpha, is_lh = pressed_states.get(m, (0.0, False))
+        if alpha > 0.15:
+            col = (55, 200, 255, 255) if is_lh else (255, 200, 55, 255)
+        else:
+            col = (232, 236, 242, 255)
+        draw.rectangle([x, kb_y0, x + wk_w - 1, kb_y1], fill=col, outline=(30, 36, 48, 255))
+
+    bk_h = int((kb_y1 - kb_y0) * 0.62)
+    for m in range(21, 109):
+        if (m % 12) not in (1, 3, 6, 8, 10):
+            continue
+        left_w = wk_x.get(m - 1)
+        if left_w is None:
+            continue
+        bx0 = left_w + wk_w * 0.64
+        bx1 = bx0 + wk_w * 0.72
+        key_spans[m] = (bx0, bx1)
+        alpha, is_lh = pressed_states.get(m, (0.0, False))
+        if alpha > 0.15:
+            col = (35, 175, 245, 255) if is_lh else (245, 175, 35, 255)
+        else:
+            col = (22, 25, 32, 255)
+        draw.rectangle([bx0, kb_y0, bx1, kb_y0 + bk_h], fill=col, outline=(10, 12, 16, 255))
+
+    # Optional Synthesia-style falling-note preview ribbon right above the HUD keyboard
+    if upcoming_notes:
+        roll_h = max(36, int(h * 0.12))
+        roll_top = y0 - roll_h
+        draw.rectangle([kb_x0, roll_top, kb_x1, y0], fill=(8, 12, 20, 115))
+        for n_on, n_off, midi, is_lh in upcoming_notes:
+            if n_off < t or n_on > t + roll_horizon:
+                continue
+            span = key_spans.get(midi)
+            if span is None:
+                continue
+            y_bot = y0 - ((max(t, n_on) - t) / roll_horizon) * roll_h
+            y_top = y0 - ((min(t + roll_horizon, n_off) - t) / roll_horizon) * roll_h
+            if y_bot - y_top < 3.0:
+                y_top = y_bot - 3.0
+            col = (55, 200, 255, 195) if is_lh else (255, 200, 55, 195)
+            draw.rounded_rectangle([span[0], y_top, span[1], y_bot], radius=2, fill=col)
+
+    # Right-side status badges: timestamp + sustain pedal indicator
+    px0 = kb_x1 + 12
+    ped_col = (60, 210, 130, 235) if pedal_down else (55, 62, 76, 200)
+    draw.rounded_rectangle([px0, kb_y0, w - 14, kb_y0 + 18], radius=4, fill=ped_col)
+    draw.text((px0 + 8, kb_y0 + 3), f"PEDAL: {'DOWN' if pedal_down else 'UP'}", fill=(10, 14, 18, 255))
+    draw.text((px0 + 4, kb_y0 + 21), f"{t:5.2f}s / {duration:5.2f}s", fill=(215, 224, 238, 255))
+
+    # Top progress hairline
+    prog = min(1.0, max(0.0, t / max(duration, 1e-3)))
+    draw.rectangle([0, y0, int(w * prog), y0 + 2], fill=(255, 200, 60, 255))
+    return np.asarray(img)
+
+
+def render_plan_video(
+    plan_path: str,
+    out_path: str,
+    hands: str = "both",
+    fps: int = 30,
+    width: int = 960,
+    height: int = 540,
+    max_seconds: Optional[float] = None,
+) -> Dict[str, str]:
+    events = load_events(plan_path)
+    if max_seconds is not None:
+        events = [e for e in events if float(e.get("onset_sec", e.get("onset", 0.0))) <= max_seconds]
+
+    player = HandPlayer()
+    if hands == "both" and not any(int(e.get("staff", 1)) == 2 for e in events):
+        hands = "right"
+
+    # Cache key geom ids and base colors so pressed keys glow live in gold/cyan
+    key_geoms: Dict[int, Tuple[int, np.ndarray, bool]] = {}
+    for midi, qadr in player._key_q.items():
+        jid = mujoco.mj_name2id(player.model, mujoco.mjtObj.mjOBJ_JOINT, f"k{midi}")
+        body = int(player.model.jnt_bodyid[jid])
+        is_black = player._key_black[midi]
+        for gid in range(player.model.ngeom):
+            if int(player.model.geom_bodyid[gid]) == body:
+                key_geoms[midi] = (gid, player.model.geom_rgba[gid].copy(), is_black)
+                break
+
+    renderer = mujoco.Renderer(player.model, height=height, width=width)
+    cam = mujoco.MjvCamera()
+    cam.azimuth = 110.0
+    cam.elevation = -34.0
+    cam.distance = 0.92 if hands == "both" else 0.70
+    cam.lookat[:] = [0.68, -0.10, 0.04]
+
+    dt = float(player.model.opt.timestep)
+    stride = max(1, int(round(1.0 / (fps * dt))))
+    frames: List[np.ndarray] = []
+
+    rh_tx_q = player.rh._joint_q[player.rh._gantry_map["tx"]]
+    lh_tx_q = player.lh._joint_q[player.lh._gantry_map["tx"]] if player.lh is not None else None
+    smooth_look_x = None
+    explicit_pedal = None
+    try:
+        with open(plan_path, "r", encoding="utf-8") as f:
+            raw_plan = json.load(f)
+        if isinstance(raw_plan, dict) and raw_plan.get("pedal_intervals"):
+            explicit_pedal = [(float(a), float(b)) for a, b in raw_plan["pedal_intervals"]]
+    except Exception:
+        pass
+    pedal_est = explicit_pedal or estimate_sustain_pedal(events)
+    est_dur = max((float(e.get("onset_sec", e.get("onset", 0.0))) for e in events), default=1.0) + 0.5
+    # Precompute Synthesia falling-note bars: (onset, offset, midi, is_lh)
+    roll_notes: List[Tuple[float, float, int, bool]] = []
+    for ev in events:
+        st = int(ev.get("staff", 1))
+        if hands == "right" and st != 1:
+            continue
+        if hands == "left" and st != 2:
+            continue
+        on = float(ev.get("onset_sec", ev.get("onset", 0.0)))
+        durs = {
+            int(nd["pitch_midi"]): float(nd.get("duration_sec", nd.get("duration", 0.25)))
+            for nd in (ev.get("notes") or [])
+            if "pitch_midi" in nd
+        }
+        for pm in ev.get("pitches") or []:
+            pm_i = int(pm)
+            roll_notes.append((on, on + max(0.08, min(1.5, durs.get(pm_i, 0.25))), pm_i, st == 2))
+
+    def _on_step(step_idx: int, t: float, model: mujoco.MjModel, data: mujoco.MjData) -> None:
+        nonlocal smooth_look_x
+        if step_idx % stride != 0:
+            return
+
+        # Highlight pressed keys dynamically (gold for RH/high, cyan for LH/low)
+        rh_x = float(data.qpos[rh_tx_q])
+        lh_x = float(data.qpos[lh_tx_q]) if lh_tx_q is not None else rh_x
+        pressed_states: Dict[int, Tuple[float, bool]] = {}
+        for midi, (gid, base_rgba, is_black) in key_geoms.items():
+            depth = float(data.qpos[player._key_q[midi]])
+            alpha = float(np.clip(depth / KEY_DOWN, 0.0, 1.0))
+            if alpha > 0.08:
+                kx = player._key_box[midi][0]
+                is_lh_key = hands == "both" and abs(kx - lh_x) < abs(kx - rh_x)
+                pressed_states[midi] = (alpha, is_lh_key)
+                tint = (
+                    np.array([0.20, 0.78, 1.00, 1.0])
+                    if is_lh_key
+                    else np.array([1.00, 0.78, 0.20, 1.0])
+                )
+                model.geom_rgba[gid] = (1.0 - 0.85 * alpha) * base_rgba + (0.85 * alpha) * tint
+            else:
+                model.geom_rgba[gid] = base_rgba
+
+        # Smooth camera framing centered between active hands
+        target_x = 0.5 * (rh_x + lh_x) if hands == "both" else (lh_x if hands == "left" else rh_x)
+        if smooth_look_x is None:
+            smooth_look_x = target_x
+        else:
+            smooth_look_x = 0.92 * smooth_look_x + 0.08 * target_x
+        cam.lookat[0] = smooth_look_x
+
+        renderer.update_scene(data, camera=cam)
+        raw_frame = renderer.render().copy()
+        ped_down = any(d <= t <= u for d, u in pedal_est)
+        frames.append(_draw_hud(raw_frame, t, est_dur, pressed_states, ped_down, upcoming_notes=roll_notes))
+
+    result = player.play(events, viewer=False, hands=hands, on_step=_on_step)
+    renderer.close()
+
+    # Restore original key colors
+    for gid, base_rgba, _ in key_geoms.values():
+        player.model.geom_rgba[gid] = base_rgba
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    stem, ext = os.path.splitext(out_path)
+    wav_path = stem + ".wav"
+    pcm = render_piano_audio(
+        result.strike_events,
+        result.duration,
+        pedal_intervals=explicit_pedal or result.pedal_intervals,
+        sr=PIANO_SR,
+    )
+    write_stereo_wav(wav_path, pcm, sr=PIANO_SR)
+
+    # Save a crisp mid-performance hero snapshot PNG
+    png_path = stem + "_frame.png"
+    if frames:
+        hero_idx = min(len(frames) - 1, len(frames) // 3)
+        Image.fromarray(frames[hero_idx]).save(png_path)
+
+    outputs = {"wav": wav_path, "frame_png": png_path}
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg and ext.lower() == ".mp4":
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for i, fr in enumerate(frames):
+                Image.fromarray(fr).save(os.path.join(tmpdir, f"f_{i:06d}.png"))
+            cmd = [
+                ffmpeg,
+                "-y",
+                "-framerate",
+                str(fps),
+                "-i",
+                os.path.join(tmpdir, "f_%06d.png"),
+                "-i",
+                wav_path,
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-shortest",
+                out_path,
+            ]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        outputs["video"] = out_path
+    else:
+        webp_path = stem + ".webp"
+        pil_frames = [Image.fromarray(fr) for fr in frames]
+        if pil_frames:
+            pil_frames[0].save(
+                webp_path,
+                save_all=True,
+                append_images=pil_frames[1:],
+                duration=int(round(1000.0 / fps)),
+                loop=0,
+                quality=82,
+            )
+        outputs["video"] = webp_path
+        if ext.lower() == ".mp4" and not ffmpeg:
+            print(
+                "[render_video] ffmpeg not installed; wrote animated WebP + stereo WAV.\n"
+                f"  Install ffmpeg (`brew install ffmpeg`) to export synced MP4 directly."
+            )
+
+    print(f"[render_video] Rendered {len(frames)} frames ({result.duration:.2f}s) -> {outputs}")
+    return outputs
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Render offscreen MuJoCo piano video + stereo audio.")
+    parser.add_argument("plan", help="Path to plan JSON")
+    parser.add_argument("--out", required=True, help="Output path (.mp4 or .webp)")
+    parser.add_argument("--hands", choices=("right", "left", "both"), default="both")
+    parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--width", type=int, default=960)
+    parser.add_argument("--height", type=int, default=540)
+    parser.add_argument("--max-seconds", type=float, default=None, help="Optional clip length cap (s)")
+    args = parser.parse_args()
+    render_plan_video(
+        args.plan,
+        args.out,
+        hands=args.hands,
+        fps=args.fps,
+        width=args.width,
+        height=args.height,
+        max_seconds=args.max_seconds,
+    )
+
+
+if __name__ == "__main__":
+    main()

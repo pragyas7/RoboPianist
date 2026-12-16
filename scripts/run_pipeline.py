@@ -5,46 +5,53 @@ import argparse
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
-from src.ingest.parse_musicxml import extract_note_table, notes_to_events, m21
-from src.fingering.dp_solver import DPSolver
+from src.ingest.parse_musicxml import extract_note_table, extract_pedal_marks, notes_to_events, parse_score
+from src.fingering.dp_solver import DPSolver, expand_rolled_chords, redistribute_two_staff_chords
 from src.planning.kinematics import HandKinematics
 from src.planning.layer_c import LayerCPlanner
 
 
-def run(infile, outfile):
+def run(infile, outfile, roll_chords=False):
     print(f"--- 1. Ingesting: {infile} ---")
-    score = m21.converter.parse(infile)
+    score = parse_score(infile)
     note_table = extract_note_table(score)
     events = notes_to_events(note_table)
-    print(f"Found {len(events)} events.")
+    pedal_intervals = extract_pedal_marks(score, musicxml_path=infile)
+    print(f"Found {len(events)} events (explicit pedal intervals: {len(pedal_intervals)}).")
 
     # separation
-    rh_events = [e for e in events if e.staff == 1]
-    lh_events = [e for e in events if e.staff == 2]
+    rh_events = [vars(e) for e in events if e.staff == 1]
+    lh_events = [vars(e) for e in events if e.staff == 2]
 
-    solver = DPSolver()
+    rh_events, lh_events, n_shared = redistribute_two_staff_chords(rh_events, lh_events)
+    if n_shared:
+        print(f"Bimanual hand-sharing redistributed {n_shared} overflow chord note(s).")
+
+    if roll_chords:
+        rh_events = expand_rolled_chords(rh_events, hand="right")
+        lh_events = expand_rolled_chords(lh_events, hand="left")
+
+    rh_solver = DPSolver(hand="right")
+    lh_solver = DPSolver(hand="left")
 
     print(f"--- 2. Solving Fingerings ---")
     print(f"Right Hand: {len(rh_events)} events")
-    rh_fingerings = solver.solve([vars(e) for e in rh_events])
+    rh_fingerings = rh_solver.solve(rh_events)
     
     print(f"Left Hand:  {len(lh_events)} events")
-    lh_fingerings = solver.solve([vars(e) for e in lh_events])
+    lh_fingerings = lh_solver.solve(lh_events)
 
-    # Re-Injection
-    rh_iter = iter(rh_fingerings)
-    lh_iter = iter(lh_fingerings)
-
+    # Re-Injection (chronologically merged across both hands)
     annotated_events = []
-    for e in events:
-        e_dict = vars(e)
-        if e.staff == 1:
-            fingers = next(rh_iter)
-        else:
-            fingers = next(lh_iter)
-        
-        e_dict['fingering'] = fingers
-        annotated_events.append(e_dict)
+    for e_dict, fingers in zip(rh_events, rh_fingerings):
+        e_copy = dict(e_dict)
+        e_copy["fingering"] = fingers
+        annotated_events.append(e_copy)
+    for e_dict, fingers in zip(lh_events, lh_fingerings):
+        e_copy = dict(e_dict)
+        e_copy["fingering"] = fingers
+        annotated_events.append(e_copy)
+    annotated_events.sort(key=lambda e: (float(e.get("onset_sec", 0.0)), int(e.get("staff", 1))))
 
     print(f"--- 3. Generating Kinematics ---")
     kinematics = HandKinematics()
@@ -60,6 +67,8 @@ def run(infile, outfile):
         "total_events": len(final_events),
         "events": final_events,
     }
+    if pedal_intervals:
+        payload["pedal_intervals"] = [[float(a), float(b)] for a, b in pedal_intervals]
 
     with open(outfile, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2)
@@ -80,5 +89,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--infile", required=True)
     parser.add_argument("--outfile", required=True)
+    parser.add_argument(
+        "--roll-chords",
+        action="store_true",
+        help="Roll wide chords (>hand span) into fast arpeggios instead of omitting notes.",
+    )
     args = parser.parse_args()
-    run(args.infile, args.outfile)
+    run(args.infile, args.outfile, roll_chords=args.roll_chords)

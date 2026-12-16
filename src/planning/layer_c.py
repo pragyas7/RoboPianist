@@ -134,6 +134,8 @@ class LayerCPlanner:
         contacts: List[ContactSpec] = []
 
         for pitch, finger in zip(pitches, fingers):
+            if finger is None:
+                continue
             pitch = int(pitch)
             finger = int(finger)
 

@@ -348,7 +348,7 @@ def run_all_tests():
     print(f"Total: {passed}/{total} tests passed")
 
     if passed == total:
-        print("\n🎉 All tests passed! CHORD v5 is ready for simulation.")
+        print("\nAll planning tests passed. The hand is moved by tests/test_play.py.")
         return 0
     else:
         print(f"\n⚠️  {total - passed} test(s) failed. Review errors above.")

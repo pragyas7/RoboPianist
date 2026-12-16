@@ -1,31 +1,17 @@
 {
   "source": "data/raw/bach-minuet-in-g-major-bwv-anh-114.mxl",
-  "total_events": 184,
+  "total_events": 200,
   "events": [
     {
       "onset": 0.0,
       "onset_sec": 0.0,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        62,
         74
       ],
       "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 62,
-          "onset": 0.0,
-          "onset_sec": 0.0,
-          "duration": 2.0,
-          "duration_sec": 1.0,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 1,
-          "part_idx": 1,
-          "note_id": "p1_o0.000_c2"
-        },
         {
           "pitch_midi": 74,
           "onset": 0.0,
@@ -41,32 +27,14 @@
         }
       ],
       "fingering": [
-        1,
         5
       ],
       "wrist_target": [
-        0.66,
-        -0.18,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
-        {
-          "pitch": 62,
-          "finger": 1,
-          "staff": 1,
-          "onset_sec": 0.0,
-          "velocity": 64,
-          "key_center": [
-            0.66,
-            -0.1,
-            0.0
-          ],
-          "is_black": false,
-          "pretouch_start_sec": 0.0,
-          "strike_time_sec": 0.0,
-          "hold_end_sec": 0.1,
-          "release_end_sec": 0.30000000000000004
-        },
         {
           "pitch": 74,
           "finger": 5,
@@ -93,7 +61,8 @@
       "event_type": "chord",
       "pitches": [
         55,
-        59
+        59,
+        62
       ],
       "held_pitches": [],
       "notes": [
@@ -122,21 +91,35 @@
           "measure": 1,
           "part_idx": 1,
           "note_id": "p1_o0.000_c1"
+        },
+        {
+          "pitch_midi": 62,
+          "onset": 0.0,
+          "onset_sec": 0.0,
+          "duration": 2.0,
+          "duration_sec": 1.0,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 1,
+          "part_idx": 1,
+          "note_id": "p1_o0.000_c2"
         }
       ],
       "fingering": [
-        2,
-        4
+        5,
+        3,
+        2
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.601,
+        -0.508,
+        0.09500000000000001
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 0.0,
           "velocity": 64,
@@ -153,12 +136,29 @@
         },
         {
           "pitch": 59,
-          "finger": 4,
+          "finger": 3,
           "staff": 2,
           "onset_sec": 0.0,
           "velocity": 64,
           "key_center": [
             0.616,
+            -0.1,
+            0.0
+          ],
+          "is_black": false,
+          "pretouch_start_sec": 0.0,
+          "strike_time_sec": 0.0,
+          "hold_end_sec": 0.1,
+          "release_end_sec": 0.30000000000000004
+        },
+        {
+          "pitch": 62,
+          "finger": 2,
+          "staff": 2,
+          "onset_sec": 0.0,
+          "velocity": 64,
+          "key_center": [
+            0.66,
             -0.1,
             0.0
           ],
@@ -178,9 +178,7 @@
       "pitches": [
         67
       ],
-      "held_pitches": [
-        62
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 67,
@@ -197,17 +195,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 0.5,
           "velocity": 80,
@@ -232,9 +230,7 @@
       "pitches": [
         69
       ],
-      "held_pitches": [
-        62
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 69,
@@ -251,17 +247,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 69,
-          "finger": 3,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 0.75,
           "velocity": 80,
@@ -303,17 +299,17 @@
         }
       ],
       "fingering": [
-        1
+        3
       ],
       "wrist_target": [
-        0.78,
-        -0.18,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 71,
-          "finger": 1,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 1.0,
           "velocity": 80,
@@ -355,17 +351,17 @@
         }
       ],
       "fingering": [
-        2
+        4
       ],
       "wrist_target": [
-        0.592,
-        -0.22,
-        0.12
+        0.593,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 57,
-          "finger": 2,
+          "finger": 4,
           "staff": 2,
           "onset_sec": 1.0,
           "velocity": 64,
@@ -407,17 +403,17 @@
         }
       ],
       "fingering": [
-        2
+        4
       ],
       "wrist_target": [
-        0.8,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 72,
-          "finger": 2,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 1.25,
           "velocity": 80,
@@ -459,17 +455,17 @@
         }
       ],
       "fingering": [
-        3
+        5
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 74,
-          "finger": 3,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 1.5,
           "velocity": 80,
@@ -511,17 +507,17 @@
         }
       ],
       "fingering": [
-        4
+        3
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.595,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 59,
-          "finger": 4,
+          "finger": 3,
           "staff": 2,
           "onset_sec": 1.5,
           "velocity": 64,
@@ -563,17 +559,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 2.0,
           "velocity": 80,
@@ -615,17 +611,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 2.5,
           "velocity": 80,
@@ -646,26 +642,12 @@
       "onset": 6.0,
       "onset_sec": 3.0,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        60,
         76
       ],
       "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 60,
-          "onset": 6.0,
-          "onset_sec": 3.0,
-          "duration": 3.0,
-          "duration_sec": 1.5,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 3,
-          "part_idx": 1,
-          "note_id": "p1_o6.000_n"
-        },
         {
           "pitch_midi": 76,
           "onset": 6.0,
@@ -681,23 +663,22 @@
         }
       ],
       "fingering": [
-        1,
-        5
+        3
       ],
       "wrist_target": [
-        0.636,
-        -0.18,
-        0.12
+        0.8690000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 60,
-          "finger": 1,
+          "pitch": 76,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 3.0,
-          "velocity": 64,
+          "velocity": 80,
           "key_center": [
-            0.636,
+            0.8480000000000001,
             -0.1,
             0.0
           ],
@@ -706,15 +687,50 @@
           "strike_time_sec": 3.0,
           "hold_end_sec": 3.1,
           "release_end_sec": 3.3000000000000003
-        },
+        }
+      ]
+    },
+    {
+      "onset": 6.0,
+      "onset_sec": 3.0,
+      "staff": 2,
+      "event_type": "note",
+      "pitches": [
+        60
+      ],
+      "held_pitches": [],
+      "notes": [
         {
-          "pitch": 76,
-          "finger": 5,
-          "staff": 1,
+          "pitch_midi": 60,
+          "onset": 6.0,
           "onset_sec": 3.0,
-          "velocity": 80,
+          "duration": 3.0,
+          "duration_sec": 1.5,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 3,
+          "part_idx": 1,
+          "note_id": "p1_o6.000_n"
+        }
+      ],
+      "fingering": [
+        2
+      ],
+      "wrist_target": [
+        0.593,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 60,
+          "finger": 2,
+          "staff": 2,
+          "onset_sec": 3.0,
+          "velocity": 64,
           "key_center": [
-            0.8480000000000001,
+            0.636,
             -0.1,
             0.0
           ],
@@ -734,9 +750,7 @@
       "pitches": [
         72
       ],
-      "held_pitches": [
-        60
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 72,
@@ -753,17 +767,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.8,
-        -0.22,
-        0.12
+        0.8680000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 72,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 3.5,
           "velocity": 80,
@@ -788,9 +802,7 @@
       "pitches": [
         74
       ],
-      "held_pitches": [
-        60
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 74,
@@ -807,17 +819,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.8670000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 74,
-          "finger": 3,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 3.75,
           "velocity": 80,
@@ -842,9 +854,7 @@
       "pitches": [
         76
       ],
-      "held_pitches": [
-        60
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 76,
@@ -861,17 +871,17 @@
         }
       ],
       "fingering": [
-        1
+        3
       ],
       "wrist_target": [
-        0.8480000000000001,
-        -0.18,
-        0.12
+        0.8690000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 76,
-          "finger": 1,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 4.0,
           "velocity": 80,
@@ -896,9 +906,7 @@
       "pitches": [
         78
       ],
-      "held_pitches": [
-        60
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 78,
@@ -915,17 +923,17 @@
         }
       ],
       "fingering": [
-        2
+        4
       ],
       "wrist_target": [
-        0.883,
-        -0.22,
-        0.12
+        0.882,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 78,
-          "finger": 2,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 4.25,
           "velocity": 80,
@@ -967,17 +975,17 @@
         }
       ],
       "fingering": [
-        3
+        5
       ],
       "wrist_target": [
-        0.896,
-        -0.22,
-        0.12
+        0.873,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 79,
-          "finger": 3,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 4.5,
           "velocity": 80,
@@ -1019,17 +1027,17 @@
         }
       ],
       "fingering": [
-        4
+        3
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.595,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 59,
-          "finger": 4,
+          "finger": 3,
           "staff": 2,
           "onset_sec": 4.5,
           "velocity": 64,
@@ -1071,17 +1079,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 5.0,
           "velocity": 80,
@@ -1123,17 +1131,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 5.5,
           "velocity": 80,
@@ -1175,17 +1183,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.8,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 72,
-          "finger": 3,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 6.0,
           "velocity": 80,
@@ -1227,17 +1235,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.592,
-        -0.22,
-        0.12
+        0.593,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 57,
-          "finger": 3,
+          "finger": 4,
           "staff": 2,
           "onset_sec": 6.0,
           "velocity": 64,
@@ -1279,17 +1287,17 @@
         }
       ],
       "fingering": [
-        4
+        5
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 74,
-          "finger": 4,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 6.5,
           "velocity": 80,
@@ -1331,17 +1339,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.8,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 72,
-          "finger": 3,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 6.75,
           "velocity": 80,
@@ -1383,17 +1391,17 @@
         }
       ],
       "fingering": [
-        2
+        3
       ],
       "wrist_target": [
-        0.78,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 71,
-          "finger": 2,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 7.0,
           "velocity": 80,
@@ -1435,17 +1443,17 @@
         }
       ],
       "fingering": [
-        1
+        2
       ],
       "wrist_target": [
-        0.756,
-        -0.18,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 69,
-          "finger": 1,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 7.25,
           "velocity": 80,
@@ -1487,17 +1495,17 @@
         }
       ],
       "fingering": [
-        2
+        3
       ],
       "wrist_target": [
-        0.78,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 71,
-          "finger": 2,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 7.5,
           "velocity": 80,
@@ -1539,17 +1547,17 @@
         }
       ],
       "fingering": [
-        2
+        5
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.591,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 7.5,
           "velocity": 64,
@@ -1594,9 +1602,9 @@
         4
       ],
       "wrist_target": [
-        0.8,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -1646,9 +1654,9 @@
         3
       ],
       "wrist_target": [
-        0.78,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -1698,9 +1706,9 @@
         2
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -1750,9 +1758,9 @@
         1
       ],
       "wrist_target": [
-        0.732,
-        -0.18,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -1778,26 +1786,12 @@
       "onset": 18.0,
       "onset_sec": 9.0,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        62,
         66
       ],
       "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 62,
-          "onset": 18.0,
-          "onset_sec": 9.0,
-          "duration": 1.0,
-          "duration_sec": 0.5,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 7,
-          "part_idx": 1,
-          "note_id": "p1_o18.000_n"
-        },
         {
           "pitch_midi": 66,
           "onset": 18.0,
@@ -1813,35 +1807,17 @@
         }
       ],
       "fingering": [
-        2,
-        4
+        2
       ],
       "wrist_target": [
-        0.66,
-        -0.22,
-        0.12
+        0.762,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 62,
-          "finger": 2,
-          "staff": 1,
-          "onset_sec": 9.0,
-          "velocity": 64,
-          "key_center": [
-            0.66,
-            -0.1,
-            0.0
-          ],
-          "is_black": false,
-          "pretouch_start_sec": 8.85,
-          "strike_time_sec": 9.0,
-          "hold_end_sec": 9.1,
-          "release_end_sec": 9.299999999999999
-        },
-        {
           "pitch": 66,
-          "finger": 4,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 9.0,
           "velocity": 80,
@@ -1851,6 +1827,58 @@
             0.02
           ],
           "is_black": true,
+          "pretouch_start_sec": 8.85,
+          "strike_time_sec": 9.0,
+          "hold_end_sec": 9.1,
+          "release_end_sec": 9.299999999999999
+        }
+      ]
+    },
+    {
+      "onset": 18.0,
+      "onset_sec": 9.0,
+      "staff": 2,
+      "event_type": "note",
+      "pitches": [
+        62
+      ],
+      "held_pitches": [],
+      "notes": [
+        {
+          "pitch_midi": 62,
+          "onset": 18.0,
+          "onset_sec": 9.0,
+          "duration": 1.0,
+          "duration_sec": 0.5,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 7,
+          "part_idx": 1,
+          "note_id": "p1_o18.000_n"
+        }
+      ],
+      "fingering": [
+        1
+      ],
+      "wrist_target": [
+        0.5920000000000001,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 62,
+          "finger": 1,
+          "staff": 2,
+          "onset_sec": 9.0,
+          "velocity": 64,
+          "key_center": [
+            0.66,
+            -0.1,
+            0.0
+          ],
+          "is_black": false,
           "pretouch_start_sec": 8.85,
           "strike_time_sec": 9.0,
           "hold_end_sec": 9.1,
@@ -1883,17 +1911,17 @@
         }
       ],
       "fingering": [
-        2
+        3
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.753,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 2,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 9.5,
           "velocity": 80,
@@ -1935,17 +1963,17 @@
         }
       ],
       "fingering": [
-        4
+        3
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.595,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 59,
-          "finger": 4,
+          "finger": 3,
           "staff": 2,
           "onset_sec": 9.5,
           "velocity": 64,
@@ -1987,17 +2015,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.755,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 69,
-          "finger": 3,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 9.75,
           "velocity": 80,
@@ -2039,17 +2067,17 @@
         }
       ],
       "fingering": [
-        4
+        5
       ],
       "wrist_target": [
-        0.78,
-        -0.22,
-        0.12
+        0.757,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 71,
-          "finger": 4,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 10.0,
           "velocity": 80,
@@ -2091,17 +2119,17 @@
         }
       ],
       "fingering": [
-        3
+        5
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.591,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 3,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 10.0,
           "velocity": 64,
@@ -2146,9 +2174,9 @@
         2
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.775,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -2174,26 +2202,12 @@
       "onset": 21.0,
       "onset_sec": 10.5,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        62,
         71
       ],
       "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 62,
-          "onset": 21.0,
-          "onset_sec": 10.5,
-          "duration": 1.0,
-          "duration_sec": 0.5,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 8,
-          "part_idx": 1,
-          "note_id": "p1_o21.000_n"
-        },
         {
           "pitch_midi": 71,
           "onset": 21.0,
@@ -2209,23 +2223,22 @@
         }
       ],
       "fingering": [
-        1,
-        5
+        4
       ],
       "wrist_target": [
-        0.66,
-        -0.18,
-        0.12
+        0.779,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 62,
-          "finger": 1,
+          "pitch": 71,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 10.5,
-          "velocity": 64,
+          "velocity": 80,
           "key_center": [
-            0.66,
+            0.78,
             -0.1,
             0.0
           ],
@@ -2234,15 +2247,50 @@
           "strike_time_sec": 10.5,
           "hold_end_sec": 10.6,
           "release_end_sec": 10.799999999999999
-        },
+        }
+      ]
+    },
+    {
+      "onset": 21.0,
+      "onset_sec": 10.5,
+      "staff": 2,
+      "event_type": "note",
+      "pitches": [
+        62
+      ],
+      "held_pitches": [],
+      "notes": [
         {
-          "pitch": 71,
-          "finger": 5,
-          "staff": 1,
+          "pitch_midi": 62,
+          "onset": 21.0,
           "onset_sec": 10.5,
-          "velocity": 80,
+          "duration": 1.0,
+          "duration_sec": 0.5,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 8,
+          "part_idx": 1,
+          "note_id": "p1_o21.000_n"
+        }
+      ],
+      "fingering": [
+        1
+      ],
+      "wrist_target": [
+        0.5920000000000001,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 62,
+          "finger": 1,
+          "staff": 2,
+          "onset_sec": 10.5,
+          "velocity": 64,
           "key_center": [
-            0.78,
+            0.66,
             -0.1,
             0.0
           ],
@@ -2282,9 +2330,9 @@
         3
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.777,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -2331,17 +2379,17 @@
         }
       ],
       "fingering": [
-        2
+        5
       ],
       "wrist_target": [
-        0.496,
-        -0.22,
-        0.12
+        0.519,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 50,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 11.0,
           "velocity": 64,
@@ -2361,14 +2409,12 @@
     {
       "onset": 22.5,
       "onset_sec": 11.25,
-      "staff": 1,
+      "staff": 2,
       "event_type": "note",
       "pitches": [
         60
       ],
-      "held_pitches": [
-        69
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 60,
@@ -2377,7 +2423,7 @@
           "duration": 0.5,
           "duration_sec": 0.25,
           "velocity": 64,
-          "staff": 1,
+          "staff": 2,
           "voice": null,
           "measure": 8,
           "part_idx": 1,
@@ -2385,18 +2431,18 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.636,
-        -0.22,
-        0.12
+        0.5680000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 60,
-          "finger": 2,
-          "staff": 1,
+          "finger": 1,
+          "staff": 2,
           "onset_sec": 11.25,
           "velocity": 64,
           "key_center": [
@@ -2437,17 +2483,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.573,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 59,
-          "finger": 3,
+          "finger": 2,
           "staff": 2,
           "onset_sec": 11.5,
           "velocity": 64,
@@ -2489,17 +2535,17 @@
         }
       ],
       "fingering": [
-        2
+        3
       ],
       "wrist_target": [
-        0.592,
-        -0.22,
-        0.12
+        0.571,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 57,
-          "finger": 2,
+          "finger": 3,
           "staff": 2,
           "onset_sec": 11.75,
           "velocity": 64,
@@ -2541,17 +2587,17 @@
         }
       ],
       "fingering": [
-        3
+        5
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 74,
-          "finger": 3,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 12.0,
           "velocity": 80,
@@ -2593,17 +2639,17 @@
         }
       ],
       "fingering": [
-        4
+        2
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.573,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 59,
-          "finger": 4,
+          "finger": 2,
           "staff": 2,
           "onset_sec": 12.0,
           "velocity": 64,
@@ -2645,17 +2691,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 12.5,
           "velocity": 80,
@@ -2697,17 +2743,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 69,
-          "finger": 3,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 12.75,
           "velocity": 80,
@@ -2749,17 +2795,17 @@
         }
       ],
       "fingering": [
-        1
+        3
       ],
       "wrist_target": [
-        0.78,
-        -0.18,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 71,
-          "finger": 1,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 13.0,
           "velocity": 80,
@@ -2804,9 +2850,9 @@
         3
       ],
       "wrist_target": [
-        0.592,
-        -0.22,
-        0.12
+        0.571,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -2853,17 +2899,17 @@
         }
       ],
       "fingering": [
-        2
+        4
       ],
       "wrist_target": [
-        0.8,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 72,
-          "finger": 2,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 13.25,
           "velocity": 80,
@@ -2905,17 +2951,17 @@
         }
       ],
       "fingering": [
-        3
+        5
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 74,
-          "finger": 3,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 13.5,
           "velocity": 80,
@@ -2957,17 +3003,17 @@
         }
       ],
       "fingering": [
-        2
+        4
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.569,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 2,
+          "finger": 4,
           "staff": 2,
           "onset_sec": 13.5,
           "velocity": 64,
@@ -3009,17 +3055,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 14.0,
           "velocity": 80,
@@ -3061,17 +3107,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.573,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 59,
-          "finger": 3,
+          "finger": 2,
           "staff": 2,
           "onset_sec": 14.0,
           "velocity": 64,
@@ -3113,17 +3159,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 14.5,
           "velocity": 80,
@@ -3165,17 +3211,17 @@
         }
       ],
       "fingering": [
-        2
+        4
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.569,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 2,
+          "finger": 4,
           "staff": 2,
           "onset_sec": 14.5,
           "velocity": 64,
@@ -3196,26 +3242,12 @@
       "onset": 30.0,
       "onset_sec": 15.0,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        60,
         76
       ],
       "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 60,
-          "onset": 30.0,
-          "onset_sec": 15.0,
-          "duration": 3.0,
-          "duration_sec": 1.5,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 11,
-          "part_idx": 1,
-          "note_id": "p1_o30.000_n"
-        },
         {
           "pitch_midi": 76,
           "onset": 30.0,
@@ -3231,23 +3263,22 @@
         }
       ],
       "fingering": [
-        1,
-        5
+        3
       ],
       "wrist_target": [
-        0.636,
-        -0.18,
-        0.12
+        0.8690000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 60,
-          "finger": 1,
+          "pitch": 76,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 15.0,
-          "velocity": 64,
+          "velocity": 80,
           "key_center": [
-            0.636,
+            0.8480000000000001,
             -0.1,
             0.0
           ],
@@ -3256,15 +3287,50 @@
           "strike_time_sec": 15.0,
           "hold_end_sec": 15.1,
           "release_end_sec": 15.299999999999999
-        },
+        }
+      ]
+    },
+    {
+      "onset": 30.0,
+      "onset_sec": 15.0,
+      "staff": 2,
+      "event_type": "note",
+      "pitches": [
+        60
+      ],
+      "held_pitches": [],
+      "notes": [
         {
-          "pitch": 76,
-          "finger": 5,
-          "staff": 1,
+          "pitch_midi": 60,
+          "onset": 30.0,
           "onset_sec": 15.0,
-          "velocity": 80,
+          "duration": 3.0,
+          "duration_sec": 1.5,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 11,
+          "part_idx": 1,
+          "note_id": "p1_o30.000_n"
+        }
+      ],
+      "fingering": [
+        2
+      ],
+      "wrist_target": [
+        0.593,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 60,
+          "finger": 2,
+          "staff": 2,
+          "onset_sec": 15.0,
+          "velocity": 64,
           "key_center": [
-            0.8480000000000001,
+            0.636,
             -0.1,
             0.0
           ],
@@ -3284,9 +3350,7 @@
       "pitches": [
         72
       ],
-      "held_pitches": [
-        60
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 72,
@@ -3303,17 +3367,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.8,
-        -0.22,
-        0.12
+        0.8680000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 72,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 15.5,
           "velocity": 80,
@@ -3338,9 +3402,7 @@
       "pitches": [
         74
       ],
-      "held_pitches": [
-        60
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 74,
@@ -3357,17 +3419,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.8670000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 74,
-          "finger": 3,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 15.75,
           "velocity": 80,
@@ -3392,9 +3454,7 @@
       "pitches": [
         76
       ],
-      "held_pitches": [
-        60
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 76,
@@ -3411,17 +3471,17 @@
         }
       ],
       "fingering": [
-        1
+        3
       ],
       "wrist_target": [
-        0.8480000000000001,
-        -0.18,
-        0.12
+        0.8690000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 76,
-          "finger": 1,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 16.0,
           "velocity": 80,
@@ -3446,9 +3506,7 @@
       "pitches": [
         78
       ],
-      "held_pitches": [
-        60
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 78,
@@ -3465,17 +3523,17 @@
         }
       ],
       "fingering": [
-        2
+        4
       ],
       "wrist_target": [
-        0.883,
-        -0.22,
-        0.12
+        0.882,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 78,
-          "finger": 2,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 16.25,
           "velocity": 80,
@@ -3517,17 +3575,17 @@
         }
       ],
       "fingering": [
-        3
+        5
       ],
       "wrist_target": [
-        0.896,
-        -0.22,
-        0.12
+        0.873,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 79,
-          "finger": 3,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 16.5,
           "velocity": 80,
@@ -3569,17 +3627,17 @@
         }
       ],
       "fingering": [
-        4
+        3
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.595,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 59,
-          "finger": 4,
+          "finger": 3,
           "staff": 2,
           "onset_sec": 16.5,
           "velocity": 64,
@@ -3600,26 +3658,12 @@
       "onset": 34.0,
       "onset_sec": 17.0,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        60,
         67
       ],
       "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 60,
-          "onset": 34.0,
-          "onset_sec": 17.0,
-          "duration": 0.5,
-          "duration_sec": 0.25,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 12,
-          "part_idx": 1,
-          "note_id": "p1_o34.000_n"
-        },
         {
           "pitch_midi": 67,
           "onset": 34.0,
@@ -3635,23 +3679,22 @@
         }
       ],
       "fingering": [
-        1,
-        5
+        1
       ],
       "wrist_target": [
-        0.636,
-        -0.18,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 60,
+          "pitch": 67,
           "finger": 1,
           "staff": 1,
           "onset_sec": 17.0,
-          "velocity": 64,
+          "velocity": 80,
           "key_center": [
-            0.636,
+            0.732,
             -0.1,
             0.0
           ],
@@ -3660,15 +3703,50 @@
           "strike_time_sec": 17.0,
           "hold_end_sec": 17.1,
           "release_end_sec": 17.3
-        },
+        }
+      ]
+    },
+    {
+      "onset": 34.0,
+      "onset_sec": 17.0,
+      "staff": 2,
+      "event_type": "note",
+      "pitches": [
+        60
+      ],
+      "held_pitches": [],
+      "notes": [
         {
-          "pitch": 67,
-          "finger": 5,
-          "staff": 1,
+          "pitch_midi": 60,
+          "onset": 34.0,
           "onset_sec": 17.0,
-          "velocity": 80,
+          "duration": 0.5,
+          "duration_sec": 0.25,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 12,
+          "part_idx": 1,
+          "note_id": "p1_o34.000_n"
+        }
+      ],
+      "fingering": [
+        2
+      ],
+      "wrist_target": [
+        0.593,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 60,
+          "finger": 2,
+          "staff": 2,
+          "onset_sec": 17.0,
+          "velocity": 64,
           "key_center": [
-            0.732,
+            0.636,
             -0.1,
             0.0
           ],
@@ -3705,17 +3783,17 @@
         }
       ],
       "fingering": [
-        4
+        3
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.595,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 59,
-          "finger": 4,
+          "finger": 3,
           "staff": 2,
           "onset_sec": 17.25,
           "velocity": 64,
@@ -3757,17 +3835,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 17.5,
           "velocity": 80,
@@ -3809,17 +3887,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.592,
-        -0.22,
-        0.12
+        0.593,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 57,
-          "finger": 3,
+          "finger": 4,
           "staff": 2,
           "onset_sec": 17.5,
           "velocity": 64,
@@ -3861,17 +3939,17 @@
         }
       ],
       "fingering": [
-        2
+        5
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.591,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 17.75,
           "velocity": 64,
@@ -3913,17 +3991,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.8,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 72,
-          "finger": 3,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 18.0,
           "velocity": 80,
@@ -3965,17 +4043,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.592,
-        -0.22,
-        0.12
+        0.593,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 57,
-          "finger": 3,
+          "finger": 4,
           "staff": 2,
           "onset_sec": 18.0,
           "velocity": 64,
@@ -4017,17 +4095,17 @@
         }
       ],
       "fingering": [
-        4
+        5
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 74,
-          "finger": 4,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 18.5,
           "velocity": 80,
@@ -4069,17 +4147,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.8,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 72,
-          "finger": 3,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 18.75,
           "velocity": 80,
@@ -4121,17 +4199,17 @@
         }
       ],
       "fingering": [
-        2
+        3
       ],
       "wrist_target": [
-        0.78,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 71,
-          "finger": 2,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 19.0,
           "velocity": 80,
@@ -4173,17 +4251,17 @@
         }
       ],
       "fingering": [
-        2
+        5
       ],
       "wrist_target": [
-        0.5549999999999999,
-        -0.22,
-        0.12
+        0.578,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 54,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 19.0,
           "velocity": 64,
@@ -4225,17 +4303,17 @@
         }
       ],
       "fingering": [
-        1
+        2
       ],
       "wrist_target": [
-        0.756,
-        -0.18,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 69,
-          "finger": 1,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 19.25,
           "velocity": 80,
@@ -4277,17 +4355,17 @@
         }
       ],
       "fingering": [
-        2
+        3
       ],
       "wrist_target": [
-        0.78,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 71,
-          "finger": 2,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 19.5,
           "velocity": 80,
@@ -4329,17 +4407,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.569,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 3,
+          "finger": 4,
           "staff": 2,
           "onset_sec": 19.5,
           "velocity": 64,
@@ -4381,17 +4459,17 @@
         }
       ],
       "fingering": [
-        4
+        5
       ],
       "wrist_target": [
-        0.8,
-        -0.22,
-        0.12
+        0.777,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 72,
-          "finger": 4,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 20.0,
           "velocity": 80,
@@ -4433,17 +4511,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.78,
-        -0.22,
-        0.12
+        0.779,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 71,
-          "finger": 3,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 20.25,
           "velocity": 80,
@@ -4485,17 +4563,17 @@
         }
       ],
       "fingering": [
-        2
+        3
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.777,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 69,
-          "finger": 2,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 20.5,
           "velocity": 80,
@@ -4537,17 +4615,17 @@
         }
       ],
       "fingering": [
-        4
+        3
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.595,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 59,
-          "finger": 4,
+          "finger": 3,
           "staff": 2,
           "onset_sec": 20.5,
           "velocity": 64,
@@ -4589,17 +4667,17 @@
         }
       ],
       "fingering": [
-        1
+        2
       ],
       "wrist_target": [
-        0.732,
-        -0.18,
-        0.12
+        0.775,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 1,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 20.75,
           "velocity": 80,
@@ -4620,26 +4698,12 @@
       "onset": 42.0,
       "onset_sec": 21.0,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        60,
         69
       ],
       "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 60,
-          "onset": 42.0,
-          "onset_sec": 21.0,
-          "duration": 1.0,
-          "duration_sec": 0.5,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 15,
-          "part_idx": 1,
-          "note_id": "p1_o42.000_n"
-        },
         {
           "pitch_midi": 69,
           "onset": 42.0,
@@ -4655,35 +4719,17 @@
         }
       ],
       "fingering": [
-        1,
-        5
+        3
       ],
       "wrist_target": [
-        0.636,
-        -0.18,
-        0.12
+        0.777,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 60,
-          "finger": 1,
-          "staff": 1,
-          "onset_sec": 21.0,
-          "velocity": 64,
-          "key_center": [
-            0.636,
-            -0.1,
-            0.0
-          ],
-          "is_black": false,
-          "pretouch_start_sec": 20.85,
-          "strike_time_sec": 21.0,
-          "hold_end_sec": 21.1,
-          "release_end_sec": 21.3
-        },
-        {
           "pitch": 69,
-          "finger": 5,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 21.0,
           "velocity": 80,
@@ -4701,29 +4747,67 @@
       ]
     },
     {
-      "onset": 43.0,
-      "onset_sec": 21.5,
-      "staff": 1,
-      "event_type": "chord",
+      "onset": 42.0,
+      "onset_sec": 21.0,
+      "staff": 2,
+      "event_type": "note",
       "pitches": [
-        62,
-        71
+        60
       ],
       "held_pitches": [],
       "notes": [
         {
-          "pitch_midi": 62,
-          "onset": 43.0,
-          "onset_sec": 21.5,
+          "pitch_midi": 60,
+          "onset": 42.0,
+          "onset_sec": 21.0,
           "duration": 1.0,
           "duration_sec": 0.5,
           "velocity": 64,
-          "staff": 1,
+          "staff": 2,
           "voice": null,
           "measure": 15,
           "part_idx": 1,
-          "note_id": "p1_o43.000_n"
-        },
+          "note_id": "p1_o42.000_n"
+        }
+      ],
+      "fingering": [
+        2
+      ],
+      "wrist_target": [
+        0.593,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 60,
+          "finger": 2,
+          "staff": 2,
+          "onset_sec": 21.0,
+          "velocity": 64,
+          "key_center": [
+            0.636,
+            -0.1,
+            0.0
+          ],
+          "is_black": false,
+          "pretouch_start_sec": 20.85,
+          "strike_time_sec": 21.0,
+          "hold_end_sec": 21.1,
+          "release_end_sec": 21.3
+        }
+      ]
+    },
+    {
+      "onset": 43.0,
+      "onset_sec": 21.5,
+      "staff": 1,
+      "event_type": "note",
+      "pitches": [
+        71
+      ],
+      "held_pitches": [],
+      "notes": [
         {
           "pitch_midi": 71,
           "onset": 43.0,
@@ -4739,32 +4823,14 @@
         }
       ],
       "fingering": [
-        1,
         5
       ],
       "wrist_target": [
-        0.66,
-        -0.18,
-        0.12
+        0.757,
+        -0.508,
+        0.095
       ],
       "contacts": [
-        {
-          "pitch": 62,
-          "finger": 1,
-          "staff": 1,
-          "onset_sec": 21.5,
-          "velocity": 64,
-          "key_center": [
-            0.66,
-            -0.1,
-            0.0
-          ],
-          "is_black": false,
-          "pretouch_start_sec": 21.35,
-          "strike_time_sec": 21.5,
-          "hold_end_sec": 21.6,
-          "release_end_sec": 21.8
-        },
         {
           "pitch": 71,
           "finger": 5,
@@ -4785,6 +4851,58 @@
       ]
     },
     {
+      "onset": 43.0,
+      "onset_sec": 21.5,
+      "staff": 2,
+      "event_type": "note",
+      "pitches": [
+        62
+      ],
+      "held_pitches": [],
+      "notes": [
+        {
+          "pitch_midi": 62,
+          "onset": 43.0,
+          "onset_sec": 21.5,
+          "duration": 1.0,
+          "duration_sec": 0.5,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 15,
+          "part_idx": 1,
+          "note_id": "p1_o43.000_n"
+        }
+      ],
+      "fingering": [
+        1
+      ],
+      "wrist_target": [
+        0.5920000000000001,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 62,
+          "finger": 1,
+          "staff": 2,
+          "onset_sec": 21.5,
+          "velocity": 64,
+          "key_center": [
+            0.66,
+            -0.1,
+            0.0
+          ],
+          "is_black": false,
+          "pretouch_start_sec": 21.35,
+          "strike_time_sec": 21.5,
+          "hold_end_sec": 21.6,
+          "release_end_sec": 21.8
+        }
+      ]
+    },
+    {
       "onset": 43.5,
       "onset_sec": 21.75,
       "staff": 1,
@@ -4792,9 +4910,7 @@
       "pitches": [
         69
       ],
-      "held_pitches": [
-        62
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 69,
@@ -4814,9 +4930,9 @@
         4
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.755,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -4866,9 +4982,9 @@
         3
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.753,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -4915,17 +5031,17 @@
         }
       ],
       "fingering": [
-        2
+        5
       ],
       "wrist_target": [
-        0.496,
-        -0.22,
-        0.12
+        0.519,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 50,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 22.0,
           "velocity": 64,
@@ -4970,9 +5086,9 @@
         2
       ],
       "wrist_target": [
-        0.719,
-        -0.22,
-        0.12
+        0.762,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -5019,17 +5135,17 @@
         }
       ],
       "fingering": [
-        3
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 3,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 22.5,
           "velocity": 80,
@@ -5071,17 +5187,17 @@
         }
       ],
       "fingering": [
-        3
+        1
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.49999999999999994,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 3,
+          "finger": 1,
           "staff": 2,
           "onset_sec": 22.5,
           "velocity": 64,
@@ -5123,17 +5239,17 @@
         }
       ],
       "fingering": [
-        2
+        5
       ],
       "wrist_target": [
-        0.404,
-        -0.22,
-        0.12
+        0.42700000000000005,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 43,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 23.5,
           "velocity": 64,
@@ -5175,17 +5291,17 @@
         }
       ],
       "fingering": [
-        4
+        5
       ],
       "wrist_target": [
-        0.9440000000000001,
-        -0.22,
-        0.12
+        0.921,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 83,
-          "finger": 4,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 24.0,
           "velocity": 97,
@@ -5227,17 +5343,17 @@
         }
       ],
       "fingering": [
-        4
+        1
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.49999999999999994,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 4,
+          "finger": 1,
           "staff": 2,
           "onset_sec": 24.0,
           "velocity": 64,
@@ -5279,17 +5395,17 @@
         }
       ],
       "fingering": [
-        2
+        3
       ],
       "wrist_target": [
-        0.896,
-        -0.22,
-        0.12
+        0.917,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 79,
-          "finger": 2,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 24.5,
           "velocity": 97,
@@ -5331,17 +5447,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.92,
-        -0.22,
-        0.12
+        0.919,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 81,
-          "finger": 3,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 24.75,
           "velocity": 97,
@@ -5383,17 +5499,17 @@
         }
       ],
       "fingering": [
-        4
+        5
       ],
       "wrist_target": [
-        0.9440000000000001,
-        -0.22,
-        0.12
+        0.921,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 83,
-          "finger": 4,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 25.0,
           "velocity": 97,
@@ -5435,17 +5551,17 @@
         }
       ],
       "fingering": [
-        2
+        3
       ],
       "wrist_target": [
-        0.896,
-        -0.22,
-        0.12
+        0.917,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 79,
-          "finger": 2,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 25.25,
           "velocity": 97,
@@ -5487,17 +5603,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.92,
-        -0.22,
-        0.12
+        0.919,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 81,
-          "finger": 3,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 25.5,
           "velocity": 97,
@@ -5539,17 +5655,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.5549999999999999,
-        -0.22,
-        0.12
+        0.5119999999999999,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 54,
-          "finger": 3,
+          "finger": 2,
           "staff": 2,
           "onset_sec": 25.5,
           "velocity": 64,
@@ -5591,17 +5707,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.8920000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 74,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 26.0,
           "velocity": 97,
@@ -5643,17 +5759,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.8480000000000001,
-        -0.22,
-        0.12
+        0.8910000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 76,
-          "finger": 3,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 26.25,
           "velocity": 97,
@@ -5698,9 +5814,9 @@
         4
       ],
       "wrist_target": [
-        0.883,
-        -0.22,
-        0.12
+        0.882,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -5747,17 +5863,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.8920000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 74,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 26.75,
           "velocity": 97,
@@ -5799,17 +5915,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.896,
-        -0.22,
-        0.12
+        0.895,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 79,
-          "finger": 3,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 27.0,
           "velocity": 97,
@@ -5851,17 +5967,17 @@
         }
       ],
       "fingering": [
-        2
+        4
       ],
       "wrist_target": [
-        0.52,
-        -0.22,
-        0.12
+        0.521,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 52,
-          "finger": 2,
+          "finger": 4,
           "staff": 2,
           "onset_sec": 27.0,
           "velocity": 64,
@@ -5906,9 +6022,9 @@
         2
       ],
       "wrist_target": [
-        0.8480000000000001,
-        -0.22,
-        0.12
+        0.8910000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -5955,17 +6071,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.5249999999999999,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 3,
+          "finger": 2,
           "staff": 2,
           "onset_sec": 27.5,
           "velocity": 64,
@@ -6007,17 +6123,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.883,
-        -0.22,
-        0.12
+        0.882,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 78,
-          "finger": 3,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 27.75,
           "velocity": 97,
@@ -6059,17 +6175,17 @@
         }
       ],
       "fingering": [
-        4
+        5
       ],
       "wrist_target": [
-        0.896,
-        -0.22,
-        0.12
+        0.873,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 79,
-          "finger": 4,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 28.0,
           "velocity": 97,
@@ -6111,17 +6227,17 @@
         }
       ],
       "fingering": [
-        2
+        4
       ],
       "wrist_target": [
-        0.52,
-        -0.22,
-        0.12
+        0.521,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 52,
-          "finger": 2,
+          "finger": 4,
           "staff": 2,
           "onset_sec": 28.0,
           "velocity": 64,
@@ -6166,9 +6282,9 @@
         3
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.8450000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -6218,9 +6334,9 @@
         2
       ],
       "wrist_target": [
-        0.8140000000000001,
-        -0.22,
-        0.12
+        0.8570000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -6267,17 +6383,17 @@
         }
       ],
       "fingering": [
-        3
+        1
       ],
       "wrist_target": [
-        0.592,
-        -0.22,
-        0.12
+        0.524,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 57,
-          "finger": 3,
+          "finger": 1,
           "staff": 2,
           "onset_sec": 28.5,
           "velocity": 64,
@@ -6322,9 +6438,9 @@
         1
       ],
       "wrist_target": [
-        0.78,
-        -0.18,
-        0.12
+        0.8480000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -6374,9 +6490,9 @@
         3
       ],
       "wrist_target": [
-        0.8140000000000001,
-        -0.22,
-        0.12
+        0.8350000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -6423,17 +6539,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.8240000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 69,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 29.5,
           "velocity": 97,
@@ -6475,17 +6591,17 @@
         }
       ],
       "fingering": [
-        2
+        5
       ],
       "wrist_target": [
-        0.428,
-        -0.22,
-        0.12
+        0.451,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 45,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 29.5,
           "velocity": 64,
@@ -6527,17 +6643,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.8240000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 69,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 30.0,
           "velocity": 97,
@@ -6579,17 +6695,17 @@
         }
       ],
       "fingering": [
-        3
+        1
       ],
       "wrist_target": [
-        0.592,
-        -0.22,
-        0.12
+        0.524,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 57,
-          "finger": 3,
+          "finger": 1,
           "staff": 2,
           "onset_sec": 30.0,
           "velocity": 64,
@@ -6631,17 +6747,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.78,
-        -0.22,
-        0.12
+        0.8230000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 71,
-          "finger": 3,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 30.25,
           "velocity": 97,
@@ -6683,17 +6799,17 @@
         }
       ],
       "fingering": [
-        4
+        3
       ],
       "wrist_target": [
-        0.8140000000000001,
-        -0.22,
-        0.12
+        0.8350000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 73,
-          "finger": 4,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 30.5,
           "velocity": 97,
@@ -6738,9 +6854,9 @@
         1
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.18,
-        0.12
+        0.8920000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -6790,9 +6906,9 @@
         2
       ],
       "wrist_target": [
-        0.8480000000000001,
-        -0.22,
-        0.12
+        0.8910000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -6842,9 +6958,9 @@
         3
       ],
       "wrist_target": [
-        0.883,
-        -0.22,
-        0.12
+        0.904,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -6894,9 +7010,9 @@
         4
       ],
       "wrist_target": [
-        0.896,
-        -0.22,
-        0.12
+        0.895,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -6943,17 +7059,17 @@
         }
       ],
       "fingering": [
-        4
+        3
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.595,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 59,
-          "finger": 4,
+          "finger": 3,
           "staff": 2,
           "onset_sec": 31.5,
           "velocity": 64,
@@ -6974,26 +7090,12 @@
       "onset": 64.0,
       "onset_sec": 32.0,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        62,
         78
       ],
       "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 62,
-          "onset": 64.0,
-          "onset_sec": 32.0,
-          "duration": 1.0,
-          "duration_sec": 0.5,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 22,
-          "part_idx": 1,
-          "note_id": "p1_o64.000_n"
-        },
         {
           "pitch_midi": 78,
           "onset": 64.0,
@@ -7009,35 +7111,17 @@
         }
       ],
       "fingering": [
-        1,
-        5
+        3
       ],
       "wrist_target": [
-        0.66,
-        -0.18,
-        0.12
+        0.904,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 62,
-          "finger": 1,
-          "staff": 1,
-          "onset_sec": 32.0,
-          "velocity": 64,
-          "key_center": [
-            0.66,
-            -0.1,
-            0.0
-          ],
-          "is_black": false,
-          "pretouch_start_sec": 31.85,
-          "strike_time_sec": 32.0,
-          "hold_end_sec": 32.1,
-          "release_end_sec": 32.300000000000004
-        },
-        {
           "pitch": 78,
-          "finger": 5,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 32.0,
           "velocity": 97,
@@ -7055,29 +7139,67 @@
       ]
     },
     {
-      "onset": 65.0,
-      "onset_sec": 32.5,
-      "staff": 1,
-      "event_type": "chord",
+      "onset": 64.0,
+      "onset_sec": 32.0,
+      "staff": 2,
+      "event_type": "note",
       "pitches": [
-        61,
-        76
+        62
       ],
       "held_pitches": [],
       "notes": [
         {
-          "pitch_midi": 61,
-          "onset": 65.0,
-          "onset_sec": 32.5,
+          "pitch_midi": 62,
+          "onset": 64.0,
+          "onset_sec": 32.0,
           "duration": 1.0,
           "duration_sec": 0.5,
           "velocity": 64,
-          "staff": 1,
+          "staff": 2,
           "voice": null,
           "measure": 22,
           "part_idx": 1,
-          "note_id": "p1_o65.000_n"
-        },
+          "note_id": "p1_o64.000_n"
+        }
+      ],
+      "fingering": [
+        1
+      ],
+      "wrist_target": [
+        0.5920000000000001,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 62,
+          "finger": 1,
+          "staff": 2,
+          "onset_sec": 32.0,
+          "velocity": 64,
+          "key_center": [
+            0.66,
+            -0.1,
+            0.0
+          ],
+          "is_black": false,
+          "pretouch_start_sec": 31.85,
+          "strike_time_sec": 32.0,
+          "hold_end_sec": 32.1,
+          "release_end_sec": 32.300000000000004
+        }
+      ]
+    },
+    {
+      "onset": 65.0,
+      "onset_sec": 32.5,
+      "staff": 1,
+      "event_type": "note",
+      "pitches": [
+        76
+      ],
+      "held_pitches": [],
+      "notes": [
         {
           "pitch_midi": 76,
           "onset": 65.0,
@@ -7093,35 +7215,17 @@
         }
       ],
       "fingering": [
-        1,
-        5
+        2
       ],
       "wrist_target": [
-        0.65,
-        -0.18,
-        0.12
+        0.8910000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 61,
-          "finger": 1,
-          "staff": 1,
-          "onset_sec": 32.5,
-          "velocity": 64,
-          "key_center": [
-            0.65,
-            -0.05,
-            0.02
-          ],
-          "is_black": true,
-          "pretouch_start_sec": 32.35,
-          "strike_time_sec": 32.5,
-          "hold_end_sec": 32.6,
-          "release_end_sec": 32.800000000000004
-        },
-        {
           "pitch": 76,
-          "finger": 5,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 32.5,
           "velocity": 97,
@@ -7139,29 +7243,67 @@
       ]
     },
     {
-      "onset": 66.0,
-      "onset_sec": 33.0,
-      "staff": 1,
-      "event_type": "chord",
+      "onset": 65.0,
+      "onset_sec": 32.5,
+      "staff": 2,
+      "event_type": "note",
       "pitches": [
-        62,
-        78
+        61
       ],
       "held_pitches": [],
       "notes": [
         {
-          "pitch_midi": 62,
-          "onset": 66.0,
-          "onset_sec": 33.0,
+          "pitch_midi": 61,
+          "onset": 65.0,
+          "onset_sec": 32.5,
           "duration": 1.0,
           "duration_sec": 0.5,
           "velocity": 64,
-          "staff": 1,
+          "staff": 2,
           "voice": null,
-          "measure": 23,
+          "measure": 22,
           "part_idx": 1,
-          "note_id": "p1_o66.000_n"
-        },
+          "note_id": "p1_o65.000_n"
+        }
+      ],
+      "fingering": [
+        2
+      ],
+      "wrist_target": [
+        0.607,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 61,
+          "finger": 2,
+          "staff": 2,
+          "onset_sec": 32.5,
+          "velocity": 64,
+          "key_center": [
+            0.65,
+            -0.05,
+            0.02
+          ],
+          "is_black": true,
+          "pretouch_start_sec": 32.35,
+          "strike_time_sec": 32.5,
+          "hold_end_sec": 32.6,
+          "release_end_sec": 32.800000000000004
+        }
+      ]
+    },
+    {
+      "onset": 66.0,
+      "onset_sec": 33.0,
+      "staff": 1,
+      "event_type": "note",
+      "pitches": [
+        78
+      ],
+      "held_pitches": [],
+      "notes": [
         {
           "pitch_midi": 78,
           "onset": 66.0,
@@ -7177,35 +7319,17 @@
         }
       ],
       "fingering": [
-        1,
-        5
+        4
       ],
       "wrist_target": [
-        0.66,
-        -0.18,
-        0.12
+        0.882,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 62,
-          "finger": 1,
-          "staff": 1,
-          "onset_sec": 33.0,
-          "velocity": 64,
-          "key_center": [
-            0.66,
-            -0.1,
-            0.0
-          ],
-          "is_black": false,
-          "pretouch_start_sec": 32.85,
-          "strike_time_sec": 33.0,
-          "hold_end_sec": 33.1,
-          "release_end_sec": 33.300000000000004
-        },
-        {
           "pitch": 78,
-          "finger": 5,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 33.0,
           "velocity": 97,
@@ -7215,6 +7339,58 @@
             0.02
           ],
           "is_black": true,
+          "pretouch_start_sec": 32.85,
+          "strike_time_sec": 33.0,
+          "hold_end_sec": 33.1,
+          "release_end_sec": 33.300000000000004
+        }
+      ]
+    },
+    {
+      "onset": 66.0,
+      "onset_sec": 33.0,
+      "staff": 2,
+      "event_type": "note",
+      "pitches": [
+        62
+      ],
+      "held_pitches": [],
+      "notes": [
+        {
+          "pitch_midi": 62,
+          "onset": 66.0,
+          "onset_sec": 33.0,
+          "duration": 1.0,
+          "duration_sec": 0.5,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 23,
+          "part_idx": 1,
+          "note_id": "p1_o66.000_n"
+        }
+      ],
+      "fingering": [
+        1
+      ],
+      "wrist_target": [
+        0.5920000000000001,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 62,
+          "finger": 1,
+          "staff": 2,
+          "onset_sec": 33.0,
+          "velocity": 64,
+          "key_center": [
+            0.66,
+            -0.1,
+            0.0
+          ],
+          "is_black": false,
           "pretouch_start_sec": 32.85,
           "strike_time_sec": 33.0,
           "hold_end_sec": 33.1,
@@ -7247,17 +7423,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.8240000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 69,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 33.5,
           "velocity": 97,
@@ -7299,17 +7475,17 @@
         }
       ],
       "fingering": [
-        2
+        5
       ],
       "wrist_target": [
-        0.5549999999999999,
-        -0.22,
-        0.12
+        0.578,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 54,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 33.5,
           "velocity": 64,
@@ -7351,17 +7527,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.8140000000000001,
-        -0.22,
-        0.12
+        0.8130000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 73,
-          "finger": 3,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 34.0,
           "velocity": 97,
@@ -7403,17 +7579,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.592,
-        -0.22,
-        0.12
+        0.593,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 57,
-          "finger": 3,
+          "finger": 4,
           "staff": 2,
           "onset_sec": 34.0,
           "velocity": 64,
@@ -7434,26 +7610,12 @@
       "onset": 69.0,
       "onset_sec": 34.5,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        62,
         74
       ],
       "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 62,
-          "onset": 69.0,
-          "onset_sec": 34.5,
-          "duration": 1.0,
-          "duration_sec": 0.5,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 24,
-          "part_idx": 1,
-          "note_id": "p1_o69.000_n"
-        },
         {
           "pitch_midi": 74,
           "onset": 69.0,
@@ -7469,32 +7631,14 @@
         }
       ],
       "fingering": [
-        1,
         5
       ],
       "wrist_target": [
-        0.66,
-        -0.18,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
-        {
-          "pitch": 62,
-          "finger": 1,
-          "staff": 1,
-          "onset_sec": 34.5,
-          "velocity": 64,
-          "key_center": [
-            0.66,
-            -0.1,
-            0.0
-          ],
-          "is_black": false,
-          "pretouch_start_sec": 34.35,
-          "strike_time_sec": 34.5,
-          "hold_end_sec": 34.6,
-          "release_end_sec": 34.800000000000004
-        },
         {
           "pitch": 74,
           "finger": 5,
@@ -7503,6 +7647,58 @@
           "velocity": 97,
           "key_center": [
             0.8240000000000001,
+            -0.1,
+            0.0
+          ],
+          "is_black": false,
+          "pretouch_start_sec": 34.35,
+          "strike_time_sec": 34.5,
+          "hold_end_sec": 34.6,
+          "release_end_sec": 34.800000000000004
+        }
+      ]
+    },
+    {
+      "onset": 69.0,
+      "onset_sec": 34.5,
+      "staff": 2,
+      "event_type": "note",
+      "pitches": [
+        62
+      ],
+      "held_pitches": [],
+      "notes": [
+        {
+          "pitch_midi": 62,
+          "onset": 69.0,
+          "onset_sec": 34.5,
+          "duration": 1.0,
+          "duration_sec": 0.5,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 24,
+          "part_idx": 1,
+          "note_id": "p1_o69.000_n"
+        }
+      ],
+      "fingering": [
+        1
+      ],
+      "wrist_target": [
+        0.5920000000000001,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 62,
+          "finger": 1,
+          "staff": 2,
+          "onset_sec": 34.5,
+          "velocity": 64,
+          "key_center": [
+            0.66,
             -0.1,
             0.0
           ],
@@ -7539,17 +7735,17 @@
         }
       ],
       "fingering": [
-        2
+        5
       ],
       "wrist_target": [
-        0.496,
-        -0.22,
-        0.12
+        0.519,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 50,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 35.0,
           "velocity": 64,
@@ -7569,14 +7765,12 @@
     {
       "onset": 71.0,
       "onset_sec": 35.5,
-      "staff": 1,
+      "staff": 2,
       "event_type": "note",
       "pitches": [
         60
       ],
-      "held_pitches": [
-        74
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 60,
@@ -7585,7 +7779,7 @@
           "duration": 1.0,
           "duration_sec": 0.5,
           "velocity": 64,
-          "staff": 1,
+          "staff": 2,
           "voice": null,
           "measure": 24,
           "part_idx": 1,
@@ -7593,18 +7787,18 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.636,
-        -0.22,
-        0.12
+        0.5680000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 60,
-          "finger": 2,
-          "staff": 1,
+          "finger": 1,
+          "staff": 2,
           "onset_sec": 35.5,
           "velocity": 64,
           "key_center": [
@@ -7645,17 +7839,17 @@
         }
       ],
       "fingering": [
-        3
+        5
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 74,
-          "finger": 3,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 36.0,
           "velocity": 49,
@@ -7697,17 +7891,17 @@
         }
       ],
       "fingering": [
-        4
+        3
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.595,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 59,
-          "finger": 4,
+          "finger": 3,
           "staff": 2,
           "onset_sec": 36.0,
           "velocity": 64,
@@ -7728,26 +7922,12 @@
       "onset": 73.0,
       "onset_sec": 36.5,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        62,
         67
       ],
       "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 62,
-          "onset": 73.0,
-          "onset_sec": 36.5,
-          "duration": 2.0,
-          "duration_sec": 1.0,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 25,
-          "part_idx": 1,
-          "note_id": "p1_o73.000_n"
-        },
         {
           "pitch_midi": 67,
           "onset": 73.0,
@@ -7763,23 +7943,22 @@
         }
       ],
       "fingering": [
-        2,
-        4
+        3
       ],
       "wrist_target": [
-        0.66,
-        -0.22,
-        0.12
+        0.753,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 62,
-          "finger": 2,
+          "pitch": 67,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 36.5,
-          "velocity": 64,
+          "velocity": 49,
           "key_center": [
-            0.66,
+            0.732,
             -0.1,
             0.0
           ],
@@ -7788,15 +7967,52 @@
           "strike_time_sec": 36.5,
           "hold_end_sec": 36.6,
           "release_end_sec": 36.800000000000004
-        },
+        }
+      ]
+    },
+    {
+      "onset": 73.0,
+      "onset_sec": 36.5,
+      "staff": 2,
+      "event_type": "note",
+      "pitches": [
+        62
+      ],
+      "held_pitches": [
+        59
+      ],
+      "notes": [
         {
-          "pitch": 67,
-          "finger": 4,
-          "staff": 1,
+          "pitch_midi": 62,
+          "onset": 73.0,
           "onset_sec": 36.5,
-          "velocity": 49,
+          "duration": 2.0,
+          "duration_sec": 1.0,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 25,
+          "part_idx": 1,
+          "note_id": "p1_o73.000_n"
+        }
+      ],
+      "fingering": [
+        2
+      ],
+      "wrist_target": [
+        0.617,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 62,
+          "finger": 2,
+          "staff": 2,
+          "onset_sec": 36.5,
+          "velocity": 64,
           "key_center": [
-            0.732,
+            0.66,
             -0.1,
             0.0
           ],
@@ -7816,9 +8032,7 @@
       "pitches": [
         66
       ],
-      "held_pitches": [
-        62
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 66,
@@ -7838,9 +8052,9 @@
         2
       ],
       "wrist_target": [
-        0.719,
-        -0.22,
-        0.12
+        0.762,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -7870,9 +8084,7 @@
       "pitches": [
         67
       ],
-      "held_pitches": [
-        62
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 67,
@@ -7889,17 +8101,17 @@
         }
       ],
       "fingering": [
-        3
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 3,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 37.0,
           "velocity": 49,
@@ -7924,7 +8136,9 @@
       "pitches": [
         59
       ],
-      "held_pitches": [],
+      "held_pitches": [
+        62
+      ],
       "notes": [
         {
           "pitch_midi": 59,
@@ -7944,9 +8158,9 @@
         4
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.617,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -7972,26 +8186,12 @@
       "onset": 75.0,
       "onset_sec": 37.5,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        60,
         76
       ],
       "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 60,
-          "onset": 75.0,
-          "onset_sec": 37.5,
-          "duration": 2.0,
-          "duration_sec": 1.0,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 26,
-          "part_idx": 1,
-          "note_id": "p1_o75.000_n"
-        },
         {
           "pitch_midi": 76,
           "onset": 75.0,
@@ -8007,32 +8207,14 @@
         }
       ],
       "fingering": [
-        1,
         5
       ],
       "wrist_target": [
-        0.636,
-        -0.18,
-        0.12
+        0.8250000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
-        {
-          "pitch": 60,
-          "finger": 1,
-          "staff": 1,
-          "onset_sec": 37.5,
-          "velocity": 64,
-          "key_center": [
-            0.636,
-            -0.1,
-            0.0
-          ],
-          "is_black": false,
-          "pretouch_start_sec": 37.35,
-          "strike_time_sec": 37.5,
-          "hold_end_sec": 37.6,
-          "release_end_sec": 37.800000000000004
-        },
         {
           "pitch": 76,
           "finger": 5,
@@ -8053,31 +8235,67 @@
       ]
     },
     {
-      "onset": 76.0,
-      "onset_sec": 38.0,
-      "staff": 1,
-      "event_type": "chord",
+      "onset": 75.0,
+      "onset_sec": 37.5,
+      "staff": 2,
+      "event_type": "note",
       "pitches": [
-        64,
-        67
-      ],
-      "held_pitches": [
         60
       ],
+      "held_pitches": [],
       "notes": [
         {
-          "pitch_midi": 64,
-          "onset": 76.0,
-          "onset_sec": 38.0,
+          "pitch_midi": 60,
+          "onset": 75.0,
+          "onset_sec": 37.5,
           "duration": 2.0,
           "duration_sec": 1.0,
           "velocity": 64,
-          "staff": 1,
+          "staff": 2,
           "voice": null,
           "measure": 26,
           "part_idx": 1,
-          "note_id": "p1_o76.000_n"
-        },
+          "note_id": "p1_o75.000_n"
+        }
+      ],
+      "fingering": [
+        3
+      ],
+      "wrist_target": [
+        0.615,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 60,
+          "finger": 3,
+          "staff": 2,
+          "onset_sec": 37.5,
+          "velocity": 64,
+          "key_center": [
+            0.636,
+            -0.1,
+            0.0
+          ],
+          "is_black": false,
+          "pretouch_start_sec": 37.35,
+          "strike_time_sec": 37.5,
+          "hold_end_sec": 37.6,
+          "release_end_sec": 37.800000000000004
+        }
+      ]
+    },
+    {
+      "onset": 76.0,
+      "onset_sec": 38.0,
+      "staff": 1,
+      "event_type": "note",
+      "pitches": [
+        67
+      ],
+      "held_pitches": [],
+      "notes": [
         {
           "pitch_midi": 67,
           "onset": 76.0,
@@ -8093,23 +8311,22 @@
         }
       ],
       "fingering": [
-        2,
-        4
+        1
       ],
       "wrist_target": [
-        0.684,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 64,
-          "finger": 2,
+          "pitch": 67,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 38.0,
-          "velocity": 64,
+          "velocity": 49,
           "key_center": [
-            0.684,
+            0.732,
             -0.1,
             0.0
           ],
@@ -8118,15 +8335,52 @@
           "strike_time_sec": 38.0,
           "hold_end_sec": 38.1,
           "release_end_sec": 38.300000000000004
-        },
+        }
+      ]
+    },
+    {
+      "onset": 76.0,
+      "onset_sec": 38.0,
+      "staff": 2,
+      "event_type": "note",
+      "pitches": [
+        64
+      ],
+      "held_pitches": [
+        60
+      ],
+      "notes": [
         {
-          "pitch": 67,
-          "finger": 4,
-          "staff": 1,
+          "pitch_midi": 64,
+          "onset": 76.0,
           "onset_sec": 38.0,
-          "velocity": 49,
+          "duration": 2.0,
+          "duration_sec": 1.0,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 26,
+          "part_idx": 1,
+          "note_id": "p1_o76.000_n"
+        }
+      ],
+      "fingering": [
+        1
+      ],
+      "wrist_target": [
+        0.6160000000000001,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 64,
+          "finger": 1,
+          "staff": 2,
+          "onset_sec": 38.0,
+          "velocity": 64,
           "key_center": [
-            0.732,
+            0.684,
             -0.1,
             0.0
           ],
@@ -8146,10 +8400,7 @@
       "pitches": [
         66
       ],
-      "held_pitches": [
-        60,
-        64
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 66,
@@ -8169,9 +8420,9 @@
         2
       ],
       "wrist_target": [
-        0.719,
-        -0.22,
-        0.12
+        0.762,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -8197,28 +8448,12 @@
       "onset": 77.0,
       "onset_sec": 38.5,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        60,
         67
       ],
-      "held_pitches": [
-        64
-      ],
+      "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 60,
-          "onset": 77.0,
-          "onset_sec": 38.5,
-          "duration": 1.0,
-          "duration_sec": 0.5,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 26,
-          "part_idx": 1,
-          "note_id": "p1_o77.000_n"
-        },
         {
           "pitch_midi": 67,
           "onset": 77.0,
@@ -8234,23 +8469,22 @@
         }
       ],
       "fingering": [
-        1,
-        5
+        3
       ],
       "wrist_target": [
-        0.636,
-        -0.18,
-        0.12
+        0.753,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 60,
-          "finger": 1,
+          "pitch": 67,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 38.5,
-          "velocity": 64,
+          "velocity": 49,
           "key_center": [
-            0.636,
+            0.732,
             -0.1,
             0.0
           ],
@@ -8259,15 +8493,52 @@
           "strike_time_sec": 38.5,
           "hold_end_sec": 38.6,
           "release_end_sec": 38.800000000000004
-        },
+        }
+      ]
+    },
+    {
+      "onset": 77.0,
+      "onset_sec": 38.5,
+      "staff": 2,
+      "event_type": "note",
+      "pitches": [
+        60
+      ],
+      "held_pitches": [
+        64
+      ],
+      "notes": [
         {
-          "pitch": 67,
-          "finger": 5,
-          "staff": 1,
+          "pitch_midi": 60,
+          "onset": 77.0,
           "onset_sec": 38.5,
-          "velocity": 49,
+          "duration": 1.0,
+          "duration_sec": 0.5,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 26,
+          "part_idx": 1,
+          "note_id": "p1_o77.000_n"
+        }
+      ],
+      "fingering": [
+        2
+      ],
+      "wrist_target": [
+        0.593,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 60,
+          "finger": 2,
+          "staff": 2,
+          "onset_sec": 38.5,
+          "velocity": 64,
           "key_center": [
-            0.732,
+            0.636,
             -0.1,
             0.0
           ],
@@ -8304,17 +8575,17 @@
         }
       ],
       "fingering": [
-        4
+        5
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 74,
-          "finger": 4,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 39.0,
           "velocity": 49,
@@ -8356,17 +8627,17 @@
         }
       ],
       "fingering": [
-        4
+        3
       ],
       "wrist_target": [
-        0.616,
-        -0.22,
-        0.12
+        0.595,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 59,
-          "finger": 4,
+          "finger": 3,
           "staff": 2,
           "onset_sec": 39.0,
           "velocity": 64,
@@ -8408,17 +8679,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.8,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 72,
-          "finger": 3,
+          "finger": 4,
           "staff": 1,
           "onset_sec": 39.5,
           "velocity": 49,
@@ -8460,17 +8731,17 @@
         }
       ],
       "fingering": [
-        3
+        4
       ],
       "wrist_target": [
-        0.592,
-        -0.22,
-        0.12
+        0.593,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 57,
-          "finger": 3,
+          "finger": 4,
           "staff": 2,
           "onset_sec": 39.5,
           "velocity": 64,
@@ -8512,17 +8783,17 @@
         }
       ],
       "fingering": [
-        2
+        3
       ],
       "wrist_target": [
-        0.78,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 71,
-          "finger": 2,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 40.0,
           "velocity": 49,
@@ -8564,17 +8835,17 @@
         }
       ],
       "fingering": [
-        2
+        5
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.591,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 40.0,
           "velocity": 64,
@@ -8595,26 +8866,12 @@
       "onset": 81.0,
       "onset_sec": 40.5,
       "staff": 1,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        62,
         69
       ],
       "held_pitches": [],
       "notes": [
-        {
-          "pitch_midi": 62,
-          "onset": 81.0,
-          "onset_sec": 40.5,
-          "duration": 2.0,
-          "duration_sec": 1.0,
-          "velocity": 64,
-          "staff": 1,
-          "voice": null,
-          "measure": 28,
-          "part_idx": 1,
-          "note_id": "p1_o81.000_n"
-        },
         {
           "pitch_midi": 69,
           "onset": 81.0,
@@ -8630,23 +8887,22 @@
         }
       ],
       "fingering": [
-        1,
-        5
+        2
       ],
       "wrist_target": [
-        0.66,
-        -0.18,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
-          "pitch": 62,
-          "finger": 1,
+          "pitch": 69,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 40.5,
-          "velocity": 64,
+          "velocity": 49,
           "key_center": [
-            0.66,
+            0.756,
             -0.1,
             0.0
           ],
@@ -8655,15 +8911,50 @@
           "strike_time_sec": 40.5,
           "hold_end_sec": 40.6,
           "release_end_sec": 40.800000000000004
-        },
+        }
+      ]
+    },
+    {
+      "onset": 81.0,
+      "onset_sec": 40.5,
+      "staff": 2,
+      "event_type": "note",
+      "pitches": [
+        62
+      ],
+      "held_pitches": [],
+      "notes": [
         {
-          "pitch": 69,
-          "finger": 5,
-          "staff": 1,
+          "pitch_midi": 62,
+          "onset": 81.0,
           "onset_sec": 40.5,
-          "velocity": 49,
+          "duration": 2.0,
+          "duration_sec": 1.0,
+          "velocity": 64,
+          "staff": 2,
+          "voice": null,
+          "measure": 28,
+          "part_idx": 1,
+          "note_id": "p1_o81.000_n"
+        }
+      ],
+      "fingering": [
+        1
+      ],
+      "wrist_target": [
+        0.5920000000000001,
+        -0.508,
+        0.095
+      ],
+      "contacts": [
+        {
+          "pitch": 62,
+          "finger": 1,
+          "staff": 2,
+          "onset_sec": 40.5,
+          "velocity": 64,
           "key_center": [
-            0.756,
+            0.66,
             -0.1,
             0.0
           ],
@@ -8683,9 +8974,7 @@
       "pitches": [
         67
       ],
-      "held_pitches": [
-        62
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 67,
@@ -8702,17 +8991,17 @@
         }
       ],
       "fingering": [
-        3
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 3,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 40.75,
           "velocity": 49,
@@ -8737,9 +9026,7 @@
       "pitches": [
         66
       ],
-      "held_pitches": [
-        62
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 66,
@@ -8759,9 +9046,9 @@
         2
       ],
       "wrist_target": [
-        0.719,
-        -0.22,
-        0.12
+        0.762,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -8791,9 +9078,7 @@
       "pitches": [
         67
       ],
-      "held_pitches": [
-        62
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 67,
@@ -8813,9 +9098,9 @@
         3
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.753,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -8865,9 +9150,9 @@
         4
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.755,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -8914,17 +9199,17 @@
         }
       ],
       "fingering": [
-        2
+        1
       ],
       "wrist_target": [
-        0.66,
-        -0.22,
-        0.12
+        0.728,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 62,
-          "finger": 2,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 42.0,
           "velocity": 49,
@@ -8966,17 +9251,17 @@
         }
       ],
       "fingering": [
-        1
+        5
       ],
       "wrist_target": [
-        0.496,
-        -0.18,
-        0.12
+        0.519,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 50,
-          "finger": 1,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 42.0,
           "velocity": 64,
@@ -9018,17 +9303,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.684,
-        -0.22,
-        0.12
+        0.7270000000000001,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 64,
-          "finger": 3,
+          "finger": 2,
           "staff": 1,
           "onset_sec": 42.25,
           "velocity": 49,
@@ -9070,17 +9355,17 @@
         }
       ],
       "fingering": [
-        4
+        3
       ],
       "wrist_target": [
-        0.719,
-        -0.22,
-        0.12
+        0.74,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 66,
-          "finger": 4,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 42.5,
           "velocity": 49,
@@ -9125,9 +9410,9 @@
         1
       ],
       "wrist_target": [
-        0.732,
-        -0.18,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -9177,9 +9462,9 @@
         2
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -9228,17 +9513,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.5549999999999999,
-        -0.22,
-        0.12
+        0.5119999999999999,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 54,
-          "finger": 3,
+          "finger": 2,
           "staff": 2,
           "onset_sec": 43.0,
           "velocity": 64,
@@ -9283,9 +9568,9 @@
         3
       ],
       "wrist_target": [
-        0.78,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -9335,9 +9620,9 @@
         4
       ],
       "wrist_target": [
-        0.8,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -9384,17 +9669,17 @@
         }
       ],
       "fingering": [
-        2
+        3
       ],
       "wrist_target": [
-        0.52,
-        -0.22,
-        0.12
+        0.499,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 52,
-          "finger": 2,
+          "finger": 3,
           "staff": 2,
           "onset_sec": 43.5,
           "velocity": 64,
@@ -9439,9 +9724,9 @@
         3
       ],
       "wrist_target": [
-        0.78,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -9488,17 +9773,17 @@
         }
       ],
       "fingering": [
-        3
+        1
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.49999999999999994,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 3,
+          "finger": 1,
           "staff": 2,
           "onset_sec": 44.0,
           "velocity": 64,
@@ -9543,9 +9828,9 @@
         2
       ],
       "wrist_target": [
-        0.756,
-        -0.22,
-        0.12
+        0.799,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -9595,9 +9880,9 @@
         2
       ],
       "wrist_target": [
-        0.5549999999999999,
-        -0.22,
-        0.12
+        0.5119999999999999,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -9647,9 +9932,9 @@
         3
       ],
       "wrist_target": [
-        0.78,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -9696,17 +9981,17 @@
         }
       ],
       "fingering": [
-        3
+        1
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.49999999999999994,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 3,
+          "finger": 1,
           "staff": 2,
           "onset_sec": 45.0,
           "velocity": 64,
@@ -9748,17 +10033,17 @@
         }
       ],
       "fingering": [
-        4
+        5
       ],
       "wrist_target": [
-        0.8240000000000001,
-        -0.22,
-        0.12
+        0.801,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 74,
-          "finger": 4,
+          "finger": 5,
           "staff": 1,
           "onset_sec": 45.25,
           "velocity": 49,
@@ -9800,17 +10085,17 @@
         }
       ],
       "fingering": [
-        3
+        1
       ],
       "wrist_target": [
-        0.732,
-        -0.22,
-        0.12
+        0.8,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 67,
-          "finger": 3,
+          "finger": 1,
           "staff": 1,
           "onset_sec": 45.5,
           "velocity": 49,
@@ -9852,17 +10137,17 @@
         }
       ],
       "fingering": [
-        2
+        5
       ],
       "wrist_target": [
-        0.45199999999999996,
-        -0.22,
-        0.12
+        0.475,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 47,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 45.5,
           "velocity": 64,
@@ -9904,17 +10189,17 @@
         }
       ],
       "fingering": [
-        2
+        3
       ],
       "wrist_target": [
-        0.719,
-        -0.22,
-        0.12
+        0.74,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 66,
-          "finger": 2,
+          "finger": 3,
           "staff": 1,
           "onset_sec": 46.0,
           "velocity": 49,
@@ -9959,9 +10244,9 @@
         3
       ],
       "wrist_target": [
-        0.496,
-        -0.22,
-        0.12
+        0.475,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
@@ -9989,11 +10274,25 @@
       "staff": 1,
       "event_type": "chord",
       "pitches": [
+        59,
         62,
         67
       ],
       "held_pitches": [],
       "notes": [
+        {
+          "pitch_midi": 59,
+          "onset": 93.0,
+          "onset_sec": 46.5,
+          "duration": 3.0,
+          "duration_sec": 1.5,
+          "velocity": 49,
+          "staff": 1,
+          "voice": null,
+          "measure": 32,
+          "part_idx": 0,
+          "note_id": "p0_o93.000_c0"
+        },
         {
           "pitch_midi": 62,
           "onset": 93.0,
@@ -10022,15 +10321,33 @@
         }
       ],
       "fingering": [
+        1,
         2,
         4
       ],
       "wrist_target": [
-        0.66,
-        -0.22,
-        0.12
+        0.706,
+        -0.508,
+        0.09500000000000001
       ],
       "contacts": [
+        {
+          "pitch": 59,
+          "finger": 1,
+          "staff": 1,
+          "onset_sec": 46.5,
+          "velocity": 49,
+          "key_center": [
+            0.616,
+            -0.1,
+            0.0
+          ],
+          "is_black": false,
+          "pretouch_start_sec": 46.35,
+          "strike_time_sec": 46.5,
+          "hold_end_sec": 46.6,
+          "release_end_sec": 46.800000000000004
+        },
         {
           "pitch": 62,
           "finger": 2,
@@ -10071,10 +10388,9 @@
       "onset": 93.0,
       "onset_sec": 46.5,
       "staff": 2,
-      "event_type": "chord",
+      "event_type": "note",
       "pitches": [
-        55,
-        59
+        55
       ],
       "held_pitches": [],
       "notes": [
@@ -10090,56 +10406,25 @@
           "measure": 32,
           "part_idx": 1,
           "note_id": "p1_o93.000_n"
-        },
-        {
-          "pitch_midi": 59,
-          "onset": 93.0,
-          "onset_sec": 46.5,
-          "duration": 3.0,
-          "duration_sec": 1.5,
-          "velocity": 49,
-          "staff": 2,
-          "voice": null,
-          "measure": 32,
-          "part_idx": 0,
-          "note_id": "p0_o93.000_c0"
         }
       ],
       "fingering": [
-        2,
-        4
+        1
       ],
       "wrist_target": [
-        0.568,
-        -0.22,
-        0.12
+        0.49999999999999994,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 55,
-          "finger": 2,
+          "finger": 1,
           "staff": 2,
           "onset_sec": 46.5,
           "velocity": 64,
           "key_center": [
             0.568,
-            -0.1,
-            0.0
-          ],
-          "is_black": false,
-          "pretouch_start_sec": 46.35,
-          "strike_time_sec": 46.5,
-          "hold_end_sec": 46.6,
-          "release_end_sec": 46.800000000000004
-        },
-        {
-          "pitch": 59,
-          "finger": 4,
-          "staff": 2,
-          "onset_sec": 46.5,
-          "velocity": 49,
-          "key_center": [
-            0.616,
             -0.1,
             0.0
           ],
@@ -10159,9 +10444,7 @@
       "pitches": [
         50
       ],
-      "held_pitches": [
-        59
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 50,
@@ -10178,17 +10461,17 @@
         }
       ],
       "fingering": [
-        3
+        2
       ],
       "wrist_target": [
-        0.496,
-        -0.22,
-        0.12
+        0.453,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 50,
-          "finger": 3,
+          "finger": 2,
           "staff": 2,
           "onset_sec": 47.0,
           "velocity": 64,
@@ -10213,9 +10496,7 @@
       "pitches": [
         43
       ],
-      "held_pitches": [
-        59
-      ],
+      "held_pitches": [],
       "notes": [
         {
           "pitch_midi": 43,
@@ -10232,17 +10513,17 @@
         }
       ],
       "fingering": [
-        2
+        5
       ],
       "wrist_target": [
-        0.404,
-        -0.22,
-        0.12
+        0.42700000000000005,
+        -0.508,
+        0.095
       ],
       "contacts": [
         {
           "pitch": 43,
-          "finger": 2,
+          "finger": 5,
           "staff": 2,
           "onset_sec": 47.5,
           "velocity": 64,

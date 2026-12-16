@@ -244,6 +244,14 @@ def compute_fingering_metrics(
         # Per-note comparison
         exact_notes_this_event = 0
         for i in range(L):
+            if ref_list[i] is None or cand_list[i] is None:
+                if ref_list[i] is None and cand_list[i] is None:
+                    num_notes_compared += 1
+                    num_notes_exact += 1
+                    exact_notes_this_event += 1
+                else:
+                    num_notes_compared += 1
+                continue
             num_notes_compared += 1
             if int(ref_list[i]) == int(cand_list[i]):
                 num_notes_exact += 1
