@@ -118,6 +118,57 @@ def _draw_hud(
     return np.asarray(img)
 
 
+def _load_or_plan_events(
+    input_path: str,
+    window: Optional[Tuple[float, float]] = None,
+) -> Tuple[List[dict], Optional[List[Tuple[float, float]]]]:
+    """Load events from a precomputed plan JSON, or plan on-the-fly from `.mxl`/`.mid`."""
+    ext = os.path.splitext(input_path)[1].lower()
+    if ext == ".json":
+        events = load_events(input_path)
+        explicit_pedal = None
+        try:
+            with open(input_path, "r", encoding="utf-8") as f:
+                raw_plan = json.load(f)
+            if isinstance(raw_plan, dict) and raw_plan.get("pedal_intervals"):
+                explicit_pedal = [(float(a), float(b)) for a, b in raw_plan["pedal_intervals"]]
+        except Exception:
+            pass
+        return events, explicit_pedal
+
+    from src.fingering.dp_solver import DPSolver, expand_rolled_chords, redistribute_two_staff_chords
+    from src.ingest.parse_musicxml import extract_note_table, extract_pedal_marks, notes_to_events, parse_score
+
+    score = parse_score(input_path)
+    events = [vars(e) for e in notes_to_events(extract_note_table(score))]
+    pedals = extract_pedal_marks(score, musicxml_path=input_path)
+    t_shift = 0.0
+    if window is not None:
+        t_lo, t_hi = window
+        events = [e for e in events if t_lo <= e["onset_sec"] <= t_hi]
+        if events:
+            t0 = min(e["onset_sec"] for e in events)
+            t_shift = t0 - 0.35
+            for e in events:
+                e["onset_sec"] = e["onset_sec"] - t_shift
+            pedals = [
+                (max(0.0, a - t_shift), max(0.0, b - t_shift))
+                for a, b in pedals
+                if b >= t_lo and a <= t_hi
+            ]
+    rh = [dict(e) for e in events if e["staff"] == 1]
+    lh = [dict(e) for e in events if e["staff"] == 2]
+    rh, lh, _ = redistribute_two_staff_chords(rh, lh)
+    rh = expand_rolled_chords(rh, "right")
+    lh = expand_rolled_chords(lh, "left")
+    for e, f in zip(rh, DPSolver("right").solve(rh) if rh else []):
+        e["fingering"] = f
+    for e, f in zip(lh, DPSolver("left").solve(lh) if lh else []):
+        e["fingering"] = f
+    all_ev = sorted(rh + lh, key=lambda x: (x["onset_sec"], x["staff"]))
+    return all_ev, (pedals or None)
+
+
 def render_plan_video(
     plan_path: str,
     out_path: str,
@@ -126,8 +177,9 @@ def render_plan_video(
     width: int = 960,
     height: int = 540,
     max_seconds: Optional[float] = None,
+    window: Optional[Tuple[float, float]] = None,
 ) -> Dict[str, str]:
-    events = load_events(plan_path)
+    events, explicit_pedal = _load_or_plan_events(plan_path, window=window)
     if max_seconds is not None:
         events = [e for e in events if float(e.get("onset_sec", e.get("onset", 0.0))) <= max_seconds]
 
@@ -160,14 +212,6 @@ def render_plan_video(
     rh_tx_q = player.rh._joint_q[player.rh._gantry_map["tx"]]
     lh_tx_q = player.lh._joint_q[player.lh._gantry_map["tx"]] if player.lh is not None else None
     smooth_look_x = None
-    explicit_pedal = None
-    try:
-        with open(plan_path, "r", encoding="utf-8") as f:
-            raw_plan = json.load(f)
-        if isinstance(raw_plan, dict) and raw_plan.get("pedal_intervals"):
-            explicit_pedal = [(float(a), float(b)) for a, b in raw_plan["pedal_intervals"]]
-    except Exception:
-        pass
     pedal_est = explicit_pedal or estimate_sustain_pedal(events)
     est_dur = max((float(e.get("onset_sec", e.get("onset", 0.0))) for e in events), default=1.0) + 0.5
     # Precompute Synthesia falling-note bars: (onset, offset, midi, is_lh)
@@ -252,6 +296,13 @@ def render_plan_video(
 
     outputs = {"wav": wav_path, "frame_png": png_path}
     ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        try:
+            import imageio_ffmpeg
+
+            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            ffmpeg = None
     if ffmpeg and ext.lower() == ".mp4":
         with tempfile.TemporaryDirectory() as tmpdir:
             for i, fr in enumerate(frames):
@@ -303,13 +354,14 @@ def render_plan_video(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Render offscreen MuJoCo piano video + stereo audio.")
-    parser.add_argument("plan", help="Path to plan JSON")
+    parser.add_argument("plan", help="Path to plan JSON, MusicXML (.mxl), or MIDI (.mid)")
     parser.add_argument("--out", required=True, help="Output path (.mp4 or .webp)")
     parser.add_argument("--hands", choices=("right", "left", "both"), default="both")
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--width", type=int, default=960)
     parser.add_argument("--height", type=int, default=540)
     parser.add_argument("--max-seconds", type=float, default=None, help="Optional clip length cap (s)")
+    parser.add_argument("--window", nargs=2, type=float, default=None, help="Optional excerpt [start, end] sec")
     args = parser.parse_args()
     render_plan_video(
         args.plan,
@@ -319,6 +371,7 @@ def main() -> None:
         width=args.width,
         height=args.height,
         max_seconds=args.max_seconds,
+        window=tuple(args.window) if args.window else None,
     )
 
 

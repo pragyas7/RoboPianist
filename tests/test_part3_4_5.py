@@ -176,6 +176,54 @@ def test_advanced_tracks_rl_midi_hinged_dualarm():
     assert tr.min_ee_separation_mm > 80.0
 
 
+def test_benchmark_rigor_flow_and_world_model():
+    from src.control.player import HandPlayer
+    from src.eval.metrics import compute_robopianist_f1
+    from src.rl.flow_policy import ConditionalFlowMatchingPolicy
+    from src.rl.world_model import LatentMPPIPlanner, ResidualLatentWorldModel
+
+    # 1. Official 20Hz RoboPianist F1 + fingertip tactile sensors on real MuJoCo run
+    events = [
+        {"onset_sec": 0.35, "staff": 2, "pitches": [48], "fingering": [5],
+         "notes": [{"pitch_midi": 48, "duration_sec": 0.35}]},
+        {"onset_sec": 0.35, "staff": 1, "pitches": [72], "fingering": [1],
+         "notes": [{"pitch_midi": 72, "duration_sec": 0.35}]},
+    ]
+    res = HandPlayer().play(events, viewer=False, hands="both")
+    assert res.key_roll_20hz is not None and res.key_roll_20hz.shape[1] == 88
+    assert len(res.tactile_peak_n) == 10 and max(res.tactile_peak_n.values()) > 0.0
+    f1m = compute_robopianist_f1(
+        [(48, 0.35, 0.70), (72, 0.35, 0.70)],
+        res.key_roll_20hz,
+        res.strikes,
+        fps=20.0,
+        onset_tol=0.050,
+    )
+    assert f1m.frame_f1 >= 0.70 and f1m.onset_f1 == 1.0, f1m
+
+    # 2. OT-CFM Flow Matching policy training & sampling smoke test
+    rng = np.random.default_rng(0)
+    obs = rng.normal(0.0, 1.0, (128, 32)).astype(np.float32)
+    act = np.tanh(obs[:, :10] * 0.8).astype(np.float32)
+    fp = ConditionalFlowMatchingPolicy(obs_dim=32, act_dim=10, hidden_dim=32, seed=0)
+    st = fp.train_cfm(obs, act, epochs=25, batch_size=32, lr=5e-3)
+    assert st["final_loss"] < st["first_loss"]
+    sample = fp.sample_action(obs[:4], num_steps=6, deterministic=True)
+    assert sample.shape == (4, 10)
+
+    # 3. Residual Latent World Model + MPPI planner smoke test
+    wm = ResidualLatentWorldModel(obs_dim=20, act_dim=6, latent_dim=16, hidden_dim=32, seed=0)
+    o = rng.normal(0.0, 1.0, (96, 20)).astype(np.float32)
+    a = rng.uniform(-1.0, 1.0, (96, 6)).astype(np.float32)
+    no = (o + 0.05 * rng.normal(0.0, 1.0, (96, 20))).astype(np.float32)
+    r = (np.sum(a[:, :2], axis=1)).astype(np.float32)
+    wm_st = wm.fit(o, a, no, r, epochs=30, batch_size=32)
+    assert wm_st["dyn_mse"] < 0.1 and wm_st["rew_mse"] < 0.2, wm_st
+    planner = LatentMPPIPlanner(wm, horizon=3, num_samples=32, seed=0)
+    act_plan = planner.plan(o[0])
+    assert act_plan.shape == (6,) and np.all(np.abs(act_plan) <= 1.0)
+
+
 if __name__ == "__main__":
     test_part3_musicality_and_midi()
     print("Part 3 tests PASSED")
@@ -185,4 +233,6 @@ if __name__ == "__main__":
     print("Part 5 tests PASSED")
     test_advanced_tracks_rl_midi_hinged_dualarm()
     print("Advanced tracks (RL policy, MIDI, hinged keys, dual 7-DOF arm IK) PASSED")
+    test_benchmark_rigor_flow_and_world_model()
+    print("Benchmark rigor (20Hz F1 + tactile), OT-CFM Flow & World-Model MPC PASSED")
     print("\nALL PART 3/4/5 & ADVANCED TRACK TESTS PASSED")

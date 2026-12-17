@@ -670,4 +670,17 @@
     <position name="lh_A_LFJ3" joint="lh_LFJ3" class="lh_proximal"/>
     <position name="lh_A_LFJ0" tendon="lh_LFJ0" class="lh_middle_distal"/>
   </actuator>
+
+  <sensor>
+    <touch name="rh_touch_1" site="tip_1"/>
+    <touch name="rh_touch_2" site="tip_2"/>
+    <touch name="rh_touch_3" site="tip_3"/>
+    <touch name="rh_touch_4" site="tip_4"/>
+    <touch name="rh_touch_5" site="tip_5"/>
+    <touch name="lh_touch_1" site="lh_tip_1"/>
+    <touch name="lh_touch_2" site="lh_tip_2"/>
+    <touch name="lh_touch_3" site="lh_tip_3"/>
+    <touch name="lh_touch_4" site="lh_tip_4"/>
+    <touch name="lh_touch_5" site="lh_tip_5"/>
+  </sensor>
 </mujoco>

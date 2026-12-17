@@ -189,6 +189,9 @@ class PlayResult:
     # Part 2: Physical contact safety telemetry (steps with RH<->LH palm contact)
     hand_collisions: int = 0
     layer_a_qp_steps: int = 0
+    # Benchmark rigor: official RoboPianist 20 Hz binary key roll (T, 88) & fingertip tactile peaks
+    key_roll_20hz: Optional[np.ndarray] = None
+    tactile_peak_n: Dict[str, float] = field(default_factory=dict)
 
     @property
     def strays(self) -> List[int]:
@@ -1807,6 +1810,13 @@ class HandPlayer:
         )
         self._rh_palm_gid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "rh_palm_col")
         self._lh_palm_gid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "lh_palm_col")
+        self._touch_sensors: Dict[str, int] = {}
+        for side in ("rh", "lh"):
+            for f in range(1, 6):
+                sname = f"{side}_touch_{f}"
+                sid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SENSOR, sname)
+                if sid >= 0:
+                    self._touch_sensors[sname] = int(self.model.sensor_adr[sid])
 
         # Unified Layer A OSQP velocity shield (enforces workspace & bimanual
         # separation constraints at 1 kHz when both hands are at imminent palm-contact range).
@@ -1972,6 +1982,9 @@ class HandPlayer:
         has_gravity = abs(float(self.model.opt.gravity[2])) > 1e-6
         duration = max(durations)
         dt = float(self.model.opt.timestep)
+        frame_stride = max(1, int(round(0.05 / dt)))  # 20 Hz official RoboPianist frame grid
+        key_roll_frames: List[np.ndarray] = []
+        tactile_peaks: Dict[str, float] = {k: 0.0 for k in self._touch_sensors}
 
         def _planned_vel_for(midi: int) -> int:
             for arm in active_arms:
@@ -2100,12 +2113,27 @@ class HandPlayer:
                             score_vel = _planned_vel_for(midi)
                             vel_out = int(np.clip(round(0.45 * phys_vel + 0.55 * score_vel), 20, 127))
                             open_presses[midi] = (st, vel_out)
-                    elif depth < 0.002:
+                    elif depth < 0.0045:
+                        # Double-escapement repetition threshold (4.5mm): allows rapid repeated
+                        # strikes in virtuoso passages without waiting for full 0.0mm key return.
                         if midi in held_down:
                             held_down.discard(midi)
                             prev_p = open_presses.pop(midi, None)
                             if prev_p is not None:
                                 strike_events.append((prev_p[0], midi, prev_p[1], round(t, 4)))
+
+                if self._touch_sensors:
+                    for sname, sadr in self._touch_sensors.items():
+                        val = float(self.data.sensordata[sadr])
+                        if val > tactile_peaks[sname]:
+                            tactile_peaks[sname] = val
+
+                if step_idx % frame_stride == 0:
+                    frame_row = np.zeros(88, dtype=bool)
+                    for midi, qadr in self._key_q.items():
+                        if float(self.data.qpos[qadr]) * self._key_scale.get(midi, 1.0) >= KEY_DOWN:
+                            frame_row[midi - 21] = True
+                    key_roll_frames.append(frame_row)
 
                 if on_step is not None:
                     on_step(step_idx, t, self.model, self.data)
@@ -2159,6 +2187,8 @@ class HandPlayer:
             pedal_intervals=pedal_intervals,
             hand_collisions=hand_collisions,
             layer_a_qp_steps=self.layer_a_qp_steps,
+            key_roll_20hz=np.asarray(key_roll_frames, dtype=bool) if key_roll_frames else None,
+            tactile_peak_n=tactile_peaks,
         )
 
     def _open_viewer(self, viewer: bool):

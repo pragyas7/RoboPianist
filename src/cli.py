@@ -53,9 +53,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--height", type=int, default=540)
     p_ren.add_argument("--max-seconds", type=float, default=None)
 
-    p_bench = sub.add_parser("bench", help="Run the 11-piece progressive benchmark ladder.")
+    p_bench = sub.add_parser("bench", help="Run the progressive RoboPianist benchmark ladder with 20Hz F1.")
+    p_bench.add_argument("--suite", choices=("conservatory", "legacy"), default="conservatory")
     p_bench.add_argument("--tier", choices=("1", "2", "3", "all"), default="all")
     p_bench.add_argument("--full", action="store_true", help="Run full-length pieces instead of excerpts.")
+    p_bench.add_argument("--json-out", default=None, help="Optional JSON output path.")
 
     p_eval = sub.add_parser("eval", help="Run quantitative fingering accuracy evaluation.")
     p_eval.add_argument("--pig-dir", default=None, help="Optional directory of Nakamura PIG dataset .txt files.")
@@ -73,6 +75,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_show = sub.add_parser("showcase", help="Generate interactive HTML concert showcase gallery.")
     p_show.add_argument("--out", default="outputs/showcase.html")
+
+    p_ds = sub.add_parser("dataset", help="Generate RP1M-style multi-song trajectories via zero-shot kinematic teacher.")
+    p_ds.add_argument("--max-pieces", type=int, default=8)
+    p_ds.add_argument("--out", default="outputs/kinematic_teacher_dataset.npz")
+
+    p_flow = sub.add_parser("train-flow", help="Train OT-CFM Flow Matching generalist policy on teacher dataset.")
+    p_flow.add_argument("--dataset", default="outputs/kinematic_teacher_dataset.npz")
+    p_flow.add_argument("--epochs", type=int, default=80)
+    p_flow.add_argument("--out", default="outputs/flow_generalist.npz")
+
+    p_wm = sub.add_parser("bench-wm", help="Benchmark Base vs Model-Free RL vs Residual Latent World-Model MPC.")
+    p_wm.add_argument("--rollouts", type=int, default=6)
 
     return parser
 
@@ -121,7 +135,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "bench":
         from scripts.benchmark_ladder import main as bench_main
 
-        bench_argv = ["--tier", args.tier] + (["--full"] if args.full else [])
+        bench_argv = ["--suite", args.suite, "--tier", args.tier]
+        if args.full:
+            bench_argv.append("--full")
+        if args.json_out:
+            bench_argv.extend(["--json-out", args.json_out])
         sys.argv = ["benchmark_ladder.py"] + bench_argv
         bench_main()
         return 0
@@ -151,6 +169,32 @@ def main(argv: Optional[List[str]] = None) -> int:
         from scripts.build_showcase import build_showcase
 
         build_showcase(args.out)
+        return 0
+
+    if args.command == "dataset":
+        from scripts.benchmark_ladder import CONSERVATORY_SUITE
+        from scripts.generate_dataset import generate_dataset
+
+        generate_dataset(CONSERVATORY_SUITE[: args.max_pieces], out_path=args.out)
+        return 0
+
+    if args.command == "train-flow":
+        from scripts.train_flow_generalist import main as flow_main
+
+        sys.argv = [
+            "train_flow_generalist.py",
+            "--dataset", args.dataset,
+            "--epochs", str(args.epochs),
+            "--out", args.out,
+        ]
+        flow_main()
+        return 0
+
+    if args.command == "bench-wm":
+        from scripts.benchmark_world_model import main as wm_main
+
+        sys.argv = ["benchmark_world_model.py", "--rollouts", str(args.rollouts)]
+        wm_main()
         return 0
 
     parser.error(f"Unknown command: {args.command}")

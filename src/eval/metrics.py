@@ -412,3 +412,102 @@ def compute_all_metrics(
     }
 
     return metrics
+
+
+@dataclass
+class RoboPianistF1Metrics:
+    """Official RoboPianist (Zakka et al., CoRL 2023) 20 Hz frame-wise F1
+    plus strict mir_eval-style ±50ms onset F1 metrics."""
+
+    frame_precision: float
+    frame_recall: float
+    frame_f1: float
+    onset_precision: float
+    onset_recall: float
+    onset_f1: float
+    onset_mae_ms: float
+    num_frames: int
+    num_planned: int
+    num_strikes: int
+
+
+def compute_robopianist_f1(
+    planned_notes: List[Tuple[int, float, float]],
+    key_roll_20hz: Any,
+    strikes: List[Tuple[float, int]],
+    fps: float = 20.0,
+    onset_tol: float = 0.050,
+) -> RoboPianistF1Metrics:
+    """Compute both 20 Hz frame-wise RoboPianist F1 and strict ±50ms onset F1.
+
+    Args:
+        planned_notes: list of `(pitch_midi, onset_sec, release_sec)` tuples.
+        key_roll_20hz: boolean array of shape `(T, 88)` sampled at `fps` (default 20 Hz),
+            where column `k` corresponds to MIDI pitch `21 + k`.
+        strikes: list of `(strike_time_sec, pitch_midi)` events detected in MuJoCo.
+        fps: sampling rate of `key_roll_20hz` (RoboPianist standard = 20.0 Hz).
+        onset_tol: strict onset matching tolerance in seconds (mir_eval standard = 0.050s).
+    """
+    import numpy as np
+
+    played = np.asarray(key_roll_20hz, dtype=bool)
+    if played.ndim != 2 or played.shape[1] != 88:
+        played = np.zeros((1, 88), dtype=bool)
+    n_frames = played.shape[0]
+    target = np.zeros((n_frames, 88), dtype=bool)
+    dt_frame = 1.0 / float(fps)
+
+    for pitch, onset, release in planned_notes:
+        col = int(pitch) - 21
+        if not (0 <= col < 88):
+            continue
+        i0 = max(0, int(round(float(onset) / dt_frame)))
+        i1 = max(i0 + 1, int(round(float(release) / dt_frame)))
+        if i0 < n_frames:
+            target[i0 : min(n_frames, i1), col] = True
+
+    tp = int(np.sum(target & played))
+    fp = int(np.sum((~target) & played))
+    fn = int(np.sum(target & (~played)))
+
+    f_prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+    f_rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+    f_f1 = (2.0 * f_prec * f_rec / (f_prec + f_rec)) if (f_prec + f_rec) > 0 else 0.0
+
+    # Strict ±50ms mir_eval-style one-to-one onset F1
+    sorted_planned = sorted(planned_notes, key=lambda x: (x[1], x[0]))
+    sorted_strikes = sorted(strikes, key=lambda x: (x[0], x[1]))
+    used = [False] * len(sorted_strikes)
+    matched_errs: List[float] = []
+    for pitch, onset, _ in sorted_planned:
+        best_i = None
+        best_err = onset_tol + 1e-9
+        for i, (st_t, st_p) in enumerate(sorted_strikes):
+            if used[i] or st_p != pitch:
+                continue
+            err = abs(st_t - onset)
+            if err <= onset_tol and err < best_err:
+                best_err = err
+                best_i = i
+        if best_i is not None:
+            used[best_i] = True
+            matched_errs.append(best_err)
+
+    o_tp = len(matched_errs)
+    o_prec = o_tp / len(sorted_strikes) if sorted_strikes else 0.0
+    o_rec = o_tp / len(sorted_planned) if sorted_planned else 0.0
+    o_f1 = (2.0 * o_prec * o_rec / (o_prec + o_rec)) if (o_prec + o_rec) > 0 else 0.0
+    o_mae_ms = (1000.0 * sum(matched_errs) / len(matched_errs)) if matched_errs else 0.0
+
+    return RoboPianistF1Metrics(
+        frame_precision=f_prec,
+        frame_recall=f_rec,
+        frame_f1=f_f1,
+        onset_precision=o_prec,
+        onset_recall=o_rec,
+        onset_f1=o_f1,
+        onset_mae_ms=o_mae_ms,
+        num_frames=n_frames,
+        num_planned=len(sorted_planned),
+        num_strikes=len(sorted_strikes),
+    )
