@@ -64,6 +64,11 @@ class PerturbedPianoEnv(BimanualPianoResidualEnv):
                 g = float(self._base_act_gain[aid]) * self.act_gain_scale
                 self.player.model.actuator_gainprm[aid, 0] = g
                 self.player.model.actuator_biasprm[aid, 1] = -g
+        # Sync arm flexion gain snapshots so active-strike impedance scales down proportionally
+        for arm in self._active_arms:
+            for aids in arm._flex_acts.values():
+                for aid in aids:
+                    arm._base_flex_kp[aid] = float(self.player.model.actuator_gainprm[aid, 0])
         return obs, info
 
     def _apply_residual(self, arm, act_slice: np.ndarray) -> None:

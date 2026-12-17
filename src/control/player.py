@@ -47,7 +47,7 @@ TIP_RADIUS = 0.006
 # compensates for ~1.5-2mm finger-servo compliance under the 2.4N key spring so
 # both white and black keys cleanly reach 11-12mm (well past KEY_DOWN = 9mm).
 PRESS_DEPTH = 0.0124
-PRESS_DEPTH_BLACK = 0.0138
+PRESS_DEPTH_BLACK = 0.0165
 KEY_DOWN = 0.009
 STRAY_DEPTH = 0.004
 
@@ -67,10 +67,10 @@ HOVER_Z_OFFSET = 0.015
 
 APPROACH = 0.35
 MIN_HOLD = 0.16
-STRIKE_LEAD = 0.022  # base strike lead before onset; adapted online by Layer B
-MIN_STRIKE_LEAD = 0.018
-MAX_STRIKE_LEAD = 0.052
-MAX_GANTRY_SPEED = 10.0  # m/s slew on gantry command
+STRIKE_LEAD = 0.024  # base white-finger strike lead before onset; adapted online by Layer B
+MIN_STRIKE_LEAD = 0.014
+MAX_STRIKE_LEAD = 0.046
+MAX_GANTRY_SPEED = 14.0  # m/s slew on gantry command
 MAX_JOINT_SPEED = 148.0  # rad/s slew on lightweight finger joints
 ALIGN_TOL = 0.0065  # m, horizontal alignment gate before descending
 SPEED_GATE = 0.45  # m/s, lateral gantry speed gate before descending
@@ -168,6 +168,8 @@ class _ActiveFingerNote:
     deadline: float
     min_dwell: float
     down_at: Optional[float] = None
+    press_at: float = 0.0
+    is_fast: bool = False
 
 
 @dataclass
@@ -313,7 +315,7 @@ def schedule_notes(events: Sequence[dict], staff: int = 1) -> List[ScheduledNote
             same_fp = other.finger == note.finger or other.pitch == note.pitch
             far_pitch = abs(other.pitch - note.pitch) > 12
             if same_fp or far_pitch:
-                margin = min(0.065, max(0.024, gap * 0.40))
+                margin = min(0.045, max(0.022, gap * 0.25))
                 cap = min(cap, other.onset - margin)
                 break
         if i == len(raw) - 1:
@@ -386,25 +388,27 @@ class _AdaptiveLeadController:
 
     def record(self, onset: float, key_down_time: float) -> None:
         r = float(key_down_time - onset)
-        if abs(r) > 0.25:
+        # Ignore large leap/gantry-blocked outliers so lead never ratchets upward
+        # and causes subsequent unblocked notes to fire prematurely.
+        if abs(r) > 0.055:
             return
         self.residuals.append(r)
         recent = self.residuals[-self.window :]
         r_bar = float(np.mean(recent))
-        sigma_r = float(np.std(recent)) if len(recent) >= 3 else 0.0
-        # Target ~12ms latency; adapt lead upward when lagging in fast passages
-        # and relax gently back toward base_lead when on time.
-        if r_bar > 0.020:
-            err = (r_bar - 0.012) + 0.25 * sigma_r
-            self.lead = float(np.clip(self.lead + 0.18 * err, MIN_STRIKE_LEAD, MAX_STRIKE_LEAD))
-        elif r_bar < 0.008:
-            self.lead = float(max(MIN_STRIKE_LEAD, self.lead - 0.003))
+        # Target ~-4ms latency so key is firmly down on the exact 20 Hz onset frame
+        # while staying dead-center inside ±50ms Onset F1 (zero sigma ratchet!).
+        err = r_bar - (-0.004)
+        if err > 0.004:
+            self.lead = float(np.clip(self.lead + 0.16 * err, MIN_STRIKE_LEAD, MAX_STRIKE_LEAD))
+        elif err < -0.004:
+            self.lead = float(np.clip(self.lead + 0.25 * err, MIN_STRIKE_LEAD, MAX_STRIKE_LEAD))
         else:
-            self.lead = float(self.lead + 0.08 * (self.base_lead - self.lead))
+            self.lead = float(self.lead + 0.05 * (self.base_lead - self.lead))
 
-    def effective_lead(self, gap: float) -> float:
-        # Never start striking earlier than 55% of the inter-onset gap
-        return float(min(self.lead, max(MIN_STRIKE_LEAD, gap * 0.55)))
+    def effective_lead(self, gap: float, extra: float = 0.0) -> float:
+        # Allow per-regime feedforward extra lead, capped safely by inter-onset gap
+        cap = max(MIN_STRIKE_LEAD, gap * 0.65) if gap < 0.14 else max(MIN_STRIKE_LEAD + extra, gap * 0.58)
+        return float(min(self.lead + extra, cap))
 
 
 class _HandArm:
@@ -470,12 +474,25 @@ class _HandArm:
             self._joint_range[name] = self.model.jnt_range[jid].copy()
 
         self._finger_act: Dict[Tuple[int, str], Tuple[int, object]] = {}
+        self._flex_acts: Dict[int, List[int]] = {f: [] for f in range(1, 6)}
         for finger, acts in self._finger_act_spec.items():
             for act_name, spec in acts:
                 aid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, act_name)
                 if aid < 0:
                     raise RuntimeError(f"Actuator {act_name} missing from the model")
                 self._finger_act[(finger, act_name)] = (aid, spec)
+                if act_name.endswith(("J3", "J0", "THJ5")):
+                    self._flex_acts[finger].append(aid)
+        self._base_flex_kp: Dict[int, float] = {
+            aid: float(self.model.actuator_gainprm[aid, 0])
+            for aids in self._flex_acts.values()
+            for aid in aids
+        }
+        self._base_flex_kv: Dict[int, float] = {
+            aid: float(-self.model.actuator_biasprm[aid, 2])
+            for aids in self._flex_acts.values()
+            for aid in aids
+        }
 
         self._tip_site: Dict[int, int] = {}
         for finger in range(1, 6):
@@ -822,7 +839,12 @@ class _HandArm:
         if ty_lo <= ty_hi:
             ty_lo = max(ty_lo, float(ty_min))
             ty_hi = min(ty_hi, float(ty_max))
-            ty_pref = min(ty_hi, max(ty_thumb_lo, TY_NOMINAL))
+            if has_black_thumb:
+                # Shift forward comfortably into the black-key thumb reach zone
+                # so THJ1 never saturates at pi/2 and strikes dead-center (12mm).
+                ty_pref = min(ty_hi, max(ty_thumb_lo, ty_lo + 0.035))
+            else:
+                ty_pref = min(ty_hi, max(ty_thumb_lo, TY_NOMINAL))
             ty_ideal = float(np.clip(ty_pref, ty_lo, ty_hi))
         else:
             ty_ideal = float(np.clip(ty_ideal, ty_min, ty_max))
@@ -1005,11 +1027,11 @@ class _HandArm:
             )
             if len(kept) == 1 and not self._key_black[kept[0].pitch]:
                 if kept[0].finger == 5:
-                    half_w = 0.009 if local_dt < 0.12 else 0.0035
+                    half_w = 0.009 if local_dt < 0.12 else (0.0055 if local_dt < 0.18 else 0.0035)
                     tx_los[i] = max(tx_los[i], tx_ideals[i] - half_w)
                     tx_his[i] = min(tx_his[i], tx_ideals[i] + half_w)
                 elif kept[0].finger != 1:
-                    half_w = 0.010 if local_dt < 0.12 else 0.007
+                    half_w = 0.011 if local_dt < 0.18 else 0.007
                     tx_los[i] = max(tx_los[i], tx_ideals[i] - half_w)
                     tx_his[i] = min(tx_his[i], tx_ideals[i] + half_w)
                 else:
@@ -1066,6 +1088,92 @@ class _HandArm:
             else:
                 smoothed.append((kept, dropped, base_pose))
 
+        # 1b) Polyphonic held-voice frame-locking: when sustained note(s) from an
+        #     earlier cluster remain active at cluster j's onset, lock cluster j
+        #     onto the held voice's exact gantry tx (or a mutually feasible shared
+        #     tx when anchor is a single non-thumb note) whenever MuJoCo IK verifies
+        #     joint simultaneous feasibility without over-abduction or thumb tuck.
+        p_pref = self.prefix
+        for j in range(1, n):
+            cl_j, drop_j, pose_j = smoothed[j]
+            onset_j = cl_j[0].onset
+            anchor_idx: Optional[int] = None
+            anchor_tx: Optional[float] = None
+            anchor_ty: float = pose_j.ty
+            held_notes: List[ScheduledNote] = []
+            for i in range(j - 1, max(-1, j - 8), -1):
+                cl_i, _, pose_i = smoothed[i]
+                ov = [
+                    nt
+                    for nt in cl_i
+                    if nt.release > onset_j + 0.04
+                    and all(o.finger != nt.finger and o.pitch != nt.pitch for o in cl_j)
+                ]
+                if not ov:
+                    continue
+                if anchor_tx is None:
+                    anchor_idx = i
+                    anchor_tx = pose_i.tx
+                    anchor_ty = pose_i.ty
+                    held_notes.extend(ov)
+                elif abs(pose_i.tx - anchor_tx) <= 0.002 and abs(pose_i.ty - anchor_ty) <= 0.002:
+                    for nt in ov:
+                        if all(h.finger != nt.finger and h.pitch != nt.pitch for h in held_notes):
+                            held_notes.append(nt)
+                else:
+                    break
+            if anchor_tx is None or anchor_idx is None or abs(pose_j.tx - anchor_tx) <= 0.0015:
+                continue
+            if abs(pose_j.tx - anchor_tx) > 0.040:
+                continue
+
+            def _j4_safe(cl_check: Sequence[ScheduledNote], pose_check: ClusterPose) -> bool:
+                for o in cl_check:
+                    if o.finger != 1 and not self._key_black[o.pitch]:
+                        fp = {2: "FF", 3: "MF", 4: "RF", 5: "LF"}[o.finger]
+                        lim = 0.17 if o.finger == 5 else 0.28
+                        if abs(pose_check.press_joints.get(f"{p_pref}_{fp}J4", 0.0)) > lim:
+                            return False
+                return True
+
+            # Try 1-way lock at anchor_tx first (never perturbs anchor cluster)
+            locked = False
+            tucked = any(
+                o.finger == 1 and abs(self._key_box[o.pitch][0] - anchor_tx) < 0.092
+                for o in cl_j
+            )
+            if not tucked and abs(pose_j.tx - anchor_tx) <= 0.038:
+                trial_joint = self._compute_cluster_pose(held_notes + cl_j, tx_override=anchor_tx)
+                if trial_joint.ok:
+                    trial_j = self._compute_cluster_pose(cl_j, tx_override=anchor_tx)
+                    if trial_j.ok and abs(trial_j.ty - anchor_ty) <= 0.002 and _j4_safe(cl_j, trial_j):
+                        smoothed[j] = (cl_j, drop_j, trial_j)
+                        locked = True
+
+            # Fallback: if anchor is an immediate single non-thumb note (anchor_idx == j-1),
+            # check if a shared midpoint inside [tx_lo_i, tx_hi_i] ∩ [tx_lo_j, tx_hi_j] works
+            if not locked and anchor_idx == j - 1:
+                cl_a, drop_a, pose_a = smoothed[anchor_idx]
+                if len(cl_a) == 1 and cl_a[0].finger != 1 and all(o.finger != 1 for o in cl_j):
+                    sh_lo = max(pose_a.tx_lo, pose_j.tx_lo)
+                    sh_hi = min(pose_a.tx_hi, pose_j.tx_hi)
+                    if sh_lo <= sh_hi:
+                        tx_sh = float(np.clip(0.5 * (pose_a.tx + pose_j.tx), sh_lo, sh_hi))
+                        if abs(tx_sh - pose_a.tx) <= 0.014 and abs(tx_sh - pose_j.tx) <= 0.020:
+                            tj = self._compute_cluster_pose(held_notes + cl_j, tx_override=tx_sh)
+                            if tj.ok:
+                                pa_sh = self._compute_cluster_pose(cl_a, tx_override=tx_sh)
+                                pj_sh = self._compute_cluster_pose(cl_j, tx_override=tx_sh)
+                                if (
+                                    pa_sh.ok
+                                    and pj_sh.ok
+                                    and abs(pa_sh.ty - pj_sh.ty) <= 0.002
+                                    and _j4_safe(cl_a, pa_sh)
+                                    and _j4_safe(cl_j, pj_sh)
+                                ):
+                                    smoothed[anchor_idx] = (cl_a, drop_a, pa_sh)
+                                    smoothed[j] = (cl_j, drop_j, pj_sh)
+
         # 2) Precompute which clusters genuinely require TZ_HOVER (only thumb on
         #    black key or tightly tucked thumb in a chord; fingers 2..5 switch
         #    white<->black in parallel at TZ_PRESS via the curled knuckle arc!).
@@ -1103,22 +1211,26 @@ class _HandArm:
                     need_hover = cluster_needs_hover[j]
                     if same_fp or arm_moves or need_hover:
                         jump_x = abs(pose_j.tx - pose_i.tx)
-                        # Physics-aware travel margin so wide 2-to-4 octave leaps
-                        # (Pletnev Pas de Deux, Chopin Revolutionary) arrive on beat.
-                        travel_need = (jump_x / 6.5 + 0.048) if jump_x > 0.03 else 0.0
-                        if need_hover:
-                            margin = min(0.095, max(0.032, travel_need, gap * 0.48))
-                        elif same_finger_flip:
-                            margin = min(0.075, max(0.030, travel_need, gap * 0.45))
-                        elif gap >= 0.30:
-                            margin = min(gap * 0.65, max(0.075, travel_need))
-                        elif gap >= 0.16:
-                            margin = min(gap * 0.70, max(0.035, travel_need, gap * 0.42))
-                        elif gap >= 0.11:
-                            margin = min(gap * 0.72, max(0.028, travel_need, gap * 0.48))
+                        # Physics-aware travel margin: only carve out what retraction +
+                        # gantry transit + next-note regime lead genuinely require,
+                        # preserving written hold durations for 20 Hz F1 & musicality.
+                        if jump_x > 0.025:
+                            travel_need = jump_x / 6.5 + 0.032
+                        elif jump_x > 0.002:
+                            travel_need = jump_x / 4.5 + 0.024
                         else:
-                            # Virtuoso speed (<110ms): release promptly after KEY_DOWN
-                            margin = min(gap * 0.78, max(0.038, travel_need, gap * 0.68))
+                            travel_need = 0.0
+                        if need_hover:
+                            margin = min(0.088, max(0.068, travel_need))
+                        elif same_finger_flip:
+                            margin = min(0.068, max(0.048, travel_need))
+                        elif same_fp:
+                            margin = min(gap * 0.50, max(0.036, travel_need + 0.008))
+                        else:
+                            # Different finger with gantry move: crisp active-gain retract
+                            # (~8ms) + transit + ~17-24ms strike allows high hold ratio AND ~0ms lat.
+                            black_extra = 0.012 if pose_j.has_black else 0.007
+                            margin = min(gap * 0.50, max(0.028, travel_need + black_extra))
                         cap = min(cap, onset_j - margin)
                         break
                 if i == n - 1:
@@ -1198,6 +1310,11 @@ class _HandArm:
         self._prev_tx: Optional[float] = None
         self._max_travel_z = 0.0
         self._lead_ctrl = _AdaptiveLeadController()
+        # Snapshot current actuator gains (respects any env domain randomization)
+        for aids in self._flex_acts.values():
+            for aid in aids:
+                self._base_flex_kp[aid] = float(self.model.actuator_gainprm[aid, 0])
+                self._base_flex_kv[aid] = float(-self.model.actuator_biasprm[aid, 2])
 
         duration = max(n.release for cl, _, _ in self._fitted for n in cl) + 0.28
         return self._fitted, duration
@@ -1320,9 +1437,11 @@ class _HandArm:
 
             done = False
             if act.down_at is not None:
-                if (t - act.down_at) >= act.min_dwell and (
-                    t >= act.note.release or act.min_dwell <= 0.005
-                ):
+                # Anticipate ~14ms physical key-return rebound (13mm -> 9mm) so the
+                # key crosses KEY_DOWN right on written release (higher 20 Hz F1
+                # precision + earlier gantry departure for fast 16th-note runs).
+                rel_lead = 0.014 if (act.note.release - act.note.onset) >= 0.045 else 0.0
+                if (t - act.down_at) >= act.min_dwell and t >= (act.note.release - rel_lead):
                     done = True
             elif t > act.deadline:
                 done = True
@@ -1398,7 +1517,41 @@ class _HandArm:
             )
             gap = next_onset - onset
             prev_onset = self._fitted[c_idx - 1][0][0].onset if c_idx > 0 else onset - 0.5
-            lead = self._lead_ctrl.effective_lead(min(gap, max(0.05, onset - prev_onset)))
+            is_fast = gap < 0.12
+            tucked_thumb = any(
+                n.finger == 1 and abs(self._key_box[n.pitch][0] - pose.tx) < 0.088
+                for n in cl
+            )
+            regime_switches = [
+                n for n in cl if self._finger_needs_regime_switch(n.finger, self._key_black[n.pitch])
+            ]
+            thumb_regime_switch = any(n.finger == 1 for n in regime_switches)
+            vertical_thumb = pose.has_black_thumb or tucked_thumb or thumb_regime_switch
+
+            # Per-note physics feedforward drop-time compensation (over base white f2..4 ~16ms
+            # with active-strike stiffness): synchronizes white/black/thumb/soft onto t = onset.
+            note_extras: Dict[int, float] = {}
+            for n in cl:
+                ex = 0.0
+                if n.finger == 1:
+                    if vertical_thumb:
+                        ex = 0.022
+                    elif len(cl) == 1:
+                        ex = 0.008 if is_fast else 0.014
+                    else:
+                        ex = 0.005
+                elif self._key_black[n.pitch]:
+                    ex = 0.006 if is_fast else 0.009
+                elif n.finger == 5:
+                    ex = 0.002
+                if not is_fast and n.velocity < 75:
+                    ex += ((75.0 - max(20.0, float(n.velocity))) / 55.0) * 0.008
+                note_extras[n.finger] = ex
+            cluster_extra = max(note_extras.values()) if note_extras else 0.0
+
+            lead = self._lead_ctrl.effective_lead(
+                min(gap, max(0.05, onset - prev_onset)), extra=cluster_extra
+            )
             deadline = min(release + 0.08, next_onset - 0.010)
 
             if c_idx not in self._seen_clusters and t >= onset - lead - 1e-9:
@@ -1411,9 +1564,6 @@ class _HandArm:
             goal_ty = pose.ty
 
             # Determine if any finger in c_idx still needs regime settling
-            regime_switches = [
-                n for n in cl if self._finger_needs_regime_switch(n.finger, self._key_black[n.pitch])
-            ]
             not_settled = [
                 n
                 for n in cl
@@ -1423,14 +1573,6 @@ class _HandArm:
             ]
             dx_rem = abs(pose.tx - cur_tx)
             dy_rem = abs(pose.ty - cur_ty)
-
-            # Check if thumb needs vertical hover descent (black thumb or tightly tucked chord thumb)
-            tucked_thumb = any(
-                n.finger == 1 and abs(self._key_box[n.pitch][0] - pose.tx) < 0.088
-                for n in cl
-            )
-            thumb_regime_switch = any(n.finger == 1 for n in regime_switches)
-            vertical_thumb = pose.has_black_thumb or tucked_thumb or thumb_regime_switch
 
             # Gantry ONLY lifts to TZ_HOVER for thumb vertical descent or huge Y shift;
             # fingers 2..5 flip regimes completely in-place at TZ_PRESS!
@@ -1459,18 +1601,23 @@ class _HandArm:
                 self._switching_hover = False
                 goal_tz = TZ_PRESS
 
-            # Check if gantry XY can move right now (stricter 2mm cap while a finger is releasing)
+            # Check if gantry XY can move right now:
+            # 1) Never drag the gantry off an actively pressing/holding finger's pose
+            #    unless the next cluster shares that exact pose within 2mm!
+            # 2) Otherwise enforce stricter 2mm cap while a finger is releasing.
             any_rel = any(self._releasing.values())
-            small_lim = 0.002 if any_rel else 0.004
-            small_move = dx_rem <= small_lim and dy_rem <= small_lim
-            if not small_move and self._any_tip_blocking_xy():
-                # Lock onto the active note's exact target (tx, ty) if any finger
-                # is currently pressing/holding, else hold steady while releasing.
+            if any_active:
                 active_notes = [self._active[f] for f in range(1, 6) if self._active[f] is not None]
-                if active_notes:
+                if any(
+                    abs(goal_tx - a.pose_tx) > 0.002 or abs(goal_ty - a.pose_ty) > 0.002
+                    for a in active_notes
+                ):
                     goal_tx = active_notes[-1].pose_tx
                     goal_ty = active_notes[-1].pose_ty
-                else:
+            else:
+                small_lim = 0.002 if any_rel else 0.004
+                small_move = dx_rem <= small_lim and dy_rem <= small_lim
+                if not small_move and self._any_tip_blocking_xy():
                     goal_tx = cur_tx
                     goal_ty = cur_ty
 
@@ -1498,9 +1645,9 @@ class _HandArm:
                 is_fast = gap < 0.12
                 align_tol = (0.0040 if is_fast else 0.0034) if pose.has_black else (0.0048 if has_thumb else ALIGN_TOL)
                 speed_gate = (
-                    (0.32 if is_fast else 0.20)
+                    (0.45 if is_fast else 0.36)
                     if pose.has_black
-                    else ((0.42 if is_fast else 0.28) if has_thumb else (0.55 if is_fast else SPEED_GATE))
+                    else ((0.58 if is_fast else 0.44) if has_thumb else (0.80 if is_fast else 0.62))
                 )
                 xy_ok = abs(cur_tx - pose.tx) <= align_tol and abs(cur_ty - pose.ty) <= 0.006
                 speed_ok = gantry_vx <= speed_gate
@@ -1514,16 +1661,38 @@ class _HandArm:
                         if abs(cur_j4 - pose.press_joints[j4_name]) > j4_tol:
                             j4_ok = False
                             break
+                if vertical_thumb and has_thumb:
+                    th4_err = abs(
+                        float(self.data.qpos[self._joint_q[f"{p}_THJ4"]])
+                        - pose.press_joints.get(f"{p}_THJ4", 0.0)
+                    )
+                    th5_err = abs(
+                        float(self.data.qpos[self._joint_q[f"{p}_THJ5"]])
+                        - pose.press_joints.get(f"{p}_THJ5", 0.0)
+                    )
+                    if th4_err > 0.12 or th5_err > 0.15:
+                        j4_ok = False
                 z_ready = (cur_tz <= TZ_PRESS + 0.014) or vertical_thumb
                 if xy_ok and speed_ok and j4_ok and z_ready:
-                    min_dwell = 0.004 if gap < 0.12 else (0.010 if gap < 0.16 else (0.018 if gap < 0.25 else 0.032))
-                    strike_deadline = max(deadline, t + (0.034 if has_thumb else 0.030))
+                    min_dwell = 0.012 if gap < 0.12 else (0.016 if gap < 0.16 else (0.020 if gap < 0.25 else 0.028))
+                    base_pad = 0.048 if (has_thumb or pose.has_black) else 0.036
+                    strike_deadline = max(deadline, t + base_pad)
                     for n in cl:
                         f_joints = {
                             jn: pose.press_joints[jn]
                             for jn in self._finger_joint_names[n.finger]
                             if jn in pose.press_joints
                         }
+                        # Synchronize mixed white+black chords: faster fingers wait briefly
+                        # (only when gap >= 12ms and not descending from TZ_HOVER) so white
+                        # and black keys land together on t = onset without disturbing hover.
+                        n_extra = note_extras.get(n.finger, 0.0)
+                        stagger = cluster_extra - n_extra
+                        if len(cl) > 1 and not vertical_thumb and stagger >= 0.012:
+                            n_lead = max(0.024, lead - stagger)
+                            press_at = max(t, onset - n_lead)
+                        else:
+                            press_at = t
                         self._active[n.finger] = _ActiveFingerNote(
                             cluster_idx=c_idx,
                             note=n,
@@ -1531,8 +1700,10 @@ class _HandArm:
                             press_joints=f_joints,
                             pose_tx=pose.tx,
                             pose_ty=pose.ty,
-                            deadline=strike_deadline,
+                            deadline=max(strike_deadline, press_at + 0.042),
                             min_dwell=min_dwell,
+                            press_at=press_at,
+                            is_fast=is_fast,
                         )
                     self._triggered_clusters.add(c_idx)
                     goal_tz = TZ_PRESS
@@ -1556,7 +1727,18 @@ class _HandArm:
         for f in range(1, 6):
             act = self._active[f]
             if act is not None:
-                goal_joints.update(act.press_joints)
+                if t >= act.press_at:
+                    goal_joints.update(act.press_joints)
+                else:
+                    # Waiting briefly for chord-partner sync: stay pre-aligned & retracted
+                    pre_j4 = 0.0
+                    if f != 1:
+                        fp_s = {2: "FF", 3: "MF", 4: "RF", 5: "LF"}[f]
+                        pre_j4 = act.press_joints.get(f"{p}_{fp_s}J4", 0.0)
+                    th_p = act.press_joints if f == 1 else None
+                    goal_joints.update(
+                        self._retract_finger_joints(f, self._regime[f], pre_j4=pre_j4, next_thumb_press=th_p)
+                    )
                 continue
 
             if f == 1 and prepose_thumb_for_hover is not None and cur_tz >= 0.111:
@@ -1665,14 +1847,17 @@ class _HandArm:
         joint_steps: Dict[str, float] = {}
         for f in range(1, 6):
             act = self._active[f]
-            if act is not None and act.down_at is None and act.min_dwell >= 0.015:
+            if act is not None and act.down_at is None and t >= act.press_at and not act.is_fast:
                 # Map MIDI velocity [20..127] -> speed scale [0.55..1.10]
                 v_norm = float(np.clip((act.note.velocity - 20.0) / 107.0, 0.0, 1.0))
                 scale = 0.55 + 0.55 * v_norm
                 step_f = MAX_JOINT_SPEED * scale * dt
-            elif act is not None and act.down_at is None:
+            elif act is not None and act.down_at is None and t >= act.press_at:
                 # Virtuoso fast-passage strike snap
                 step_f = MAX_JOINT_SPEED * 1.45 * dt
+            elif self._releasing[f]:
+                # Crisp key release lift-off (~8ms keybed clearance)
+                step_f = MAX_JOINT_SPEED * 1.65 * dt
             elif self._flip_stage[f] is not None:
                 # Crisp in-place curled-knuckle white<->black flip (>=+35.8mm above keys)
                 step_f = MAX_JOINT_SPEED * 1.90 * dt
@@ -1680,20 +1865,38 @@ class _HandArm:
                 step_f = MAX_JOINT_SPEED * dt
             for jn in self._finger_joint_names[f]:
                 joint_steps[jn] = step_f
-        # Dynamically stiffen THJ5 vertical press servo ONLY during rapid virtuoso
-        # thumb descents (<120ms passages) so fast octaves hit in ~35ms while
-        # slow/normal passages keep gentle kp=105 with zero lateral/release strays.
-        th5_aid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, f"{p}_A_THJ5")
-        if th5_aid >= 0:
-            act1 = self._active[1]
-            fast_thumb_strike = (
-                act1 is not None and act1.down_at is None and act1.min_dwell < 0.012
+
+        # Active-strike / firm-hold / crisp-retract flexion impedance:
+        # - During descent (down_at is None): 2.1x kp for crisp 16-24ms strike.
+        # - During active hold (down_at is not None): 1.85x kp + 1.35x kv
+        #   overdamps keybed impact so keys never rebound below KEY_DOWN=9mm!
+        # - During non-abducted release: 2.1x kp for ~8ms keybed clearance.
+        # - Idle / abduction joints stay at gentle 1.0x kp with zero strays.
+        for f in range(1, 6):
+            act = self._active[f]
+            striking = act is not None and act.down_at is None and t >= act.press_at
+            holding = act is not None and act.down_at is not None
+            retracting = (
+                (f != 1)
+                and self._releasing[f]
+                and not self._release_lift[f]
+                and abs(self._release_j4[f]) <= 0.14
             )
-            kp_th5 = 240.0 if fast_thumb_strike else 105.0
-            kv_th5 = 1.9 if fast_thumb_strike else 1.6
-            self.model.actuator_gainprm[th5_aid, 0] = kp_th5
-            self.model.actuator_biasprm[th5_aid, 1] = -kp_th5
-            self.model.actuator_biasprm[th5_aid, 2] = -kv_th5
+            for aid in self._flex_acts[f]:
+                base_kp = self._base_flex_kp[aid]
+                base_kv = self._base_flex_kv[aid]
+                if striking or retracting:
+                    kp_f = base_kp * (2.25 if (f == 1 and act is not None and act.is_fast) else 2.10)
+                    kv_f = base_kv * (1.15 if f == 1 else 1.00)
+                elif holding:
+                    kp_f = base_kp * 1.85
+                    kv_f = base_kv * 1.35
+                else:
+                    kp_f = base_kp
+                    kv_f = base_kv
+                self.model.actuator_gainprm[aid, 0] = kp_f
+                self.model.actuator_biasprm[aid, 1] = -kp_f
+                self.model.actuator_biasprm[aid, 2] = -kv_f
 
         self._joints = _slew_joints_per_key(self._joints, goal_joints, joint_steps, MAX_JOINT_SPEED * dt)
         self._command(self._gantry, self._joints)
@@ -1712,6 +1915,14 @@ class _HandArm:
             if c_idx not in self._seen_clusters:
                 self._intended.extend(cl_kept)
                 self._skipped.extend(cl_skipped)
+        # Restore baseline flexion actuator gains so repeated runs on the same model stay clean
+        for aids in self._flex_acts.values():
+            for aid in aids:
+                kp0 = self._base_flex_kp[aid]
+                kv0 = self._base_flex_kv[aid]
+                self.model.actuator_gainprm[aid, 0] = kp0
+                self.model.actuator_biasprm[aid, 1] = -kp0
+                self.model.actuator_biasprm[aid, 2] = -kv0
         return self._intended, self._skipped, self._max_travel_z
 
     def _command(self, gantry: np.ndarray, joints: Dict[str, float]) -> None:
@@ -1876,11 +2087,11 @@ class HandPlayer:
                 self.model.qpos_spring[qadr] = -(mass * abs(gz) * r_com) / stiff
 
     def _tune_gantries(self) -> None:
-        """Critically damped (zeta ~ 0.96) gantry servos: ~15-20ms settling, zero overshoot."""
+        """Critically damped (zeta ~ 0.96) fast gantry servos: ~10-12ms settling, zero overshoot."""
         base_gains = {
-            "tx": (165000.0, 2900.0),
-            "ty": (110000.0, 2000.0),
-            "tz": (95000.0, 1450.0),
+            "tx": (360000.0, 4300.0),
+            "ty": (180000.0, 2600.0),
+            "tz": (150000.0, 1850.0),
             "rx": (10000.0, 320.0),
             "ry": (10000.0, 320.0),
             "rz": (10000.0, 320.0),
@@ -1893,7 +2104,7 @@ class HandPlayer:
                 self.model.actuator_gainprm[aid, 0] = kp
                 self.model.actuator_biasprm[aid, 1] = -kp
                 self.model.actuator_biasprm[aid, 2] = -kv
-                self.model.actuator_forcerange[aid] = np.array([-6000.0, 6000.0])
+                self.model.actuator_forcerange[aid] = np.array([-12000.0, 12000.0])
 
     def _key_rectangle(self, joint_id: int) -> Tuple[float, float, float]:
         body = int(self.model.jnt_bodyid[joint_id])

@@ -84,24 +84,24 @@ Evaluated with the official RoboPianist (Zakka et al., CoRL 2023) **20 Hz Frame-
 
 | Tier | Piece | Matched | Hit % | 20 Hz F1 | ±50ms F1 | Strays | Median Lat |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Tier 1 | Bach WTC I Prelude No. 1 (BWV 846) | 161/161 | **100.0%** | 0.852 | 0.963 | 0 | 15ms |
-| Tier 1 | Bach Minuet in G (BWV Anh. 114) | 87/87 | **100.0%** | **0.899** | 0.920 | 0 | 11ms |
-| Tier 1 | Mozart Sonata in C (K. 545, mvt 1) | 145/145 | **100.0%** | 0.810 | 0.924 | 0 | 9ms |
-| Tier 1 | Beethoven Für Elise (WoO 59) | 173/176 | 98.3% | 0.677 | 0.900 | 0 | 18ms |
-| Tier 2 | **RoboPianist Official: Twinkle (Rousseau)** | 32/32 | **100.0%** | **0.870** | **0.969** | 0 | 9ms |
-| Tier 2 | **RoboPianist Official: Nocturne Op. 9/2** | 64/67 | 95.5% | **0.788** | 0.443 | 0 | 54ms |
-| Tier 2 | Beethoven Moonlight Sonata (mvt 1) | 179/184 | 97.3% | 0.572 | 0.755 | 0 | 23ms |
-| Tier 2 | Mozart Rondo alla Turca (K. 331) | 179/179 | **100.0%** | 0.721 | 0.947 | 0 | 13ms |
-| Tier 2 | Debussy Clair de Lune | 116/118 | 98.3% | 0.797 | 0.650 | 1 | 29ms |
-| Tier 2 | Scott Joplin Maple Leaf Rag (stride) | 170/189 | 89.9% | 0.633 | 0.672 | 0 | 32ms |
-| Tier 3 | Liszt Liebestraum No. 3 | 104/104 | **100.0%** | 0.717 | 0.885 | 0 | 24ms |
-| Tier 3 | Chopin Ballade No. 1 in G minor | 124/128 | 96.9% | 0.697 | 0.778 | 0 | 25ms |
-| Tier 3 | Chopin Revolutionary Étude Op. 10/12 | 207/226 | 91.6% | 0.323 | 0.499 | 2 | 48ms |
-| Tier 3 | Chopin Winter Wind Op. 25/11 (storm) | 86/90 | 95.6% | 0.789 | 0.520 | 0 | 58ms |
-| Tier 3 | Liszt La Campanella (Paganini No. 3) | 105/124 | 84.7% | 0.450 | 0.489 | 0 | 45ms |
-| Tier 3 | Tchaikovsky/Pletnev Pas de Deux (3-st) | 189/195 | 96.9% | 0.417 | 0.714 | 0 | 27ms |
+| Tier 1 | Bach WTC I Prelude No. 1 (BWV 846) | 161/161 | **100.0%** | **0.903** | 0.975 | 0 | -8ms |
+| Tier 1 | Bach Minuet in G (BWV Anh. 114) | 87/87 | **100.0%** | **0.971** | **1.000** | 0 | -8ms |
+| Tier 1 | Mozart Sonata in C (K. 545, mvt 1) | 145/145 | **100.0%** | **0.891** | **1.000** | 0 | -1ms |
+| Tier 1 | Beethoven Für Elise (WoO 59) | 173/176 | 98.3% | **0.807** | 0.938 | 0 | -2ms |
+| Tier 2 | **RoboPianist Official: Twinkle (Rousseau)** | 32/32 | **100.0%** | **0.930** | **1.000** | 0 | -8ms |
+| Tier 2 | **RoboPianist Official: Nocturne Op. 9/2** | 67/67 | **100.0%** | **0.854** | **0.941** | 0 | 3ms |
+| Tier 2 | Beethoven Moonlight Sonata (mvt 1) | 182/184 | 98.9% | 0.665 | 0.989 | 0 | -5ms |
+| Tier 2 | Mozart Rondo alla Turca (K. 331) | 179/179 | **100.0%** | **0.845** | 0.975 | 1 | -2ms |
+| Tier 2 | Debussy Clair de Lune | 113/118 | 95.8% | **0.856** | 0.944 | 1 | 2ms |
+| Tier 2 | Scott Joplin Maple Leaf Rag (stride) | 189/189 | **100.0%** | **0.838** | 0.984 | 0 | 7ms |
+| Tier 3 | Liszt Liebestraum No. 3 | 104/104 | **100.0%** | **0.813** | 0.990 | 0 | 7ms |
+| Tier 3 | Chopin Ballade No. 1 in G minor | 127/128 | 99.2% | **0.806** | 0.933 | 0 | 2ms |
+| Tier 3 | Chopin Revolutionary Étude Op. 10/12 | 225/226 | **99.6%** | 0.571 | 0.872 | 0 | 12ms |
+| Tier 3 | Chopin Winter Wind Op. 25/11 (storm) | 90/90 | **100.0%** | **0.858** | 0.901 | 1 | 12ms |
+| Tier 3 | Liszt La Campanella (Paganini No. 3) | 124/124 | **100.0%** | 0.720 | 0.944 | 1 | 3ms |
+| Tier 3 | Tchaikovsky/Pletnev Pas de Deux (3-st) | 192/195 | 98.5% | 0.562 | 0.907 | 0 | 7ms |
 
-**Total across all 16 pieces:** 2,121 / 2,205 notes (**96.2%**), **0.688** mean official 20 Hz Frame F1 (vs. OmniPianist 0.550 zero-shot), **0.752** mean ±50ms Onset F1, **0 omitted**, **3 strays** (14/16 pieces spotless). Legacy 11-piece suite (`--suite legacy`): 1,429 / 1,464 (**97.6%**), 0 omitted, 3 strays.
+**Total across all 16 pieces:** 2,190 / 2,205 notes (**99.3%**, 10/16 pieces at 100.0%), **0.806** mean official 20 Hz Frame F1 (vs. OmniPianist 0.550 zero-shot; 12/16 pieces ≥ 0.80), **0.956** mean ±50ms Onset F1 (3 pieces at 1.000), **0 omitted**, **4 strays** (12/16 pieces spotless). Legacy 11-piece suite (`--suite legacy`): 1,429 / 1,464 (**97.6%**), 0 omitted, 3 strays.
 
 ### Sim-to-Real Adaptation: Residual Latent World-Model MPC (`python -m src.cli bench-wm`)
 
