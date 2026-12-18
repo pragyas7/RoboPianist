@@ -71,6 +71,13 @@ class DualArmWholeBodyController:
 
         self.rh_site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "rh_ee_site")
         self.lh_site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "lh_ee_site")
+        # All non-key robot DOFs (14 arm + 48 mounted Shadow Hand = 62 DOFs) for RNE gravity comp
+        key_dofs = {
+            int(self.model.jnt_dofadr[i])
+            for i in range(self.model.njnt)
+            if (mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, i) or "").startswith("k")
+        }
+        self.robot_dofs = np.array([d for d in range(self.model.nv) if d not in key_dofs], dtype=int)
         self.reset()
 
     def reset(self) -> None:
@@ -202,9 +209,9 @@ class DualArmWholeBodyController:
                 q_cmd = np.clip(q_cmd + qd * dt, self.q_min, self.q_max)
                 for idx, aid in enumerate(self.act_ids):
                     self.data.ctrl[aid] = q_cmd[idx]
-                # Active gravity compensation on all 14 arm joints
+                # Active RNE gravity compensation on all 62 robot DOFs (arms + mounted Shadow Hands)
                 self.data.qfrc_applied[:] = 0.0
-                self.data.qfrc_applied[self.dof_adrs] = self.data.qfrc_bias[self.dof_adrs]
+                self.data.qfrc_applied[self.robot_dofs] = self.data.qfrc_bias[self.robot_dofs]
                 mujoco.mj_step(self.model, self.data)
 
                 p_r, p_l = self._ee_pos()

@@ -164,8 +164,31 @@ def test_advanced_tracks_rl_midi_hinged_dualarm():
     matched, missed, _ = _match(planned, res.strikes)
     assert len(matched) == 2 and not missed and not res.strays
 
-    # 4. Dual 7-DOF articulated robot arms OSQP whole-body IK tracking
+    # 4. Dual 7-DOF articulated arms + 2x 24-DOF Shadow Hands (62-DOF hardware scene)
+    #    with OSQP whole-body IK tracking & physical same-hand inter-finger collisions
+    import mujoco
+
     ctrl = DualArmWholeBodyController()
+    assert len(ctrl.robot_dofs) == 62, f"Expected 62 robot DOFs, got {len(ctrl.robot_dofs)}"
+    assert ctrl.model.nu == 54 and ctrl.model.nsensor == 10
+    mujoco.mj_resetData(ctrl.model, ctrl.data)
+    mujoco.mj_forward(ctrl.model, ctrl.data)
+    assert ctrl.data.ncon == 0, f"Unexpected rest collisions: {ctrl.data.ncon}"
+    # Force adjacent fingers (FF<->MF and RF<->LF) into physical crossing to verify inter-finger collision capsules
+    j_mf = mujoco.mj_name2id(ctrl.model, mujoco.mjtObj.mjOBJ_JOINT, "rh_MFJ4")
+    j_rf = mujoco.mj_name2id(ctrl.model, mujoco.mjtObj.mjOBJ_JOINT, "rh_RFJ4")
+    ctrl.data.qpos[ctrl.model.jnt_qposadr[j_mf]] = -0.35
+    ctrl.data.qpos[ctrl.model.jnt_qposadr[j_rf]] = 0.35
+    mujoco.mj_forward(ctrl.model, ctrl.data)
+    fcol_pairs = [
+        (
+            mujoco.mj_id2name(ctrl.model, mujoco.mjtObj.mjOBJ_GEOM, ctrl.data.contact[i].geom1) or "",
+            mujoco.mj_id2name(ctrl.model, mujoco.mjtObj.mjOBJ_GEOM, ctrl.data.contact[i].geom2) or "",
+        )
+        for i in range(ctrl.data.ncon)
+    ]
+    assert any("fcol" in g1 and "fcol" in g2 for g1, g2 in fcol_pairs), fcol_pairs
+
     tr = ctrl.track_waypoints(
         [np.array([0.80, -0.22, 0.14]), np.array([0.92, -0.20, 0.13])],
         [np.array([0.46, -0.22, 0.14]), np.array([0.34, -0.20, 0.13])],
@@ -222,6 +245,52 @@ def test_benchmark_rigor_flow_and_world_model():
     planner = LatentMPPIPlanner(wm, horizon=3, num_samples=32, seed=0)
     act_plan = planner.plan(o[0])
     assert act_plan.shape == (6,) and np.all(np.abs(act_plan) <= 1.0)
+
+    # 4. PyTorch Action-Chunking Flow Transformer & TD-MPC2 World Model tests
+    from src.rl.flow_policy import HAS_TORCH, ActionChunkController, ActionChunkFlowTransformer
+    from src.rl.world_model import TDMPC2Planner, TDMPC2WorldModel
+
+    if HAS_TORCH:
+        with tempfile.TemporaryDirectory() as td:
+            # 4a. Action-Chunking Flow Matching Transformer + temporal ensembling + .pt roundtrip
+            pids = np.repeat(np.arange(2, dtype=np.int32), 64)
+            ft = ActionChunkFlowTransformer(
+                obs_dim=32, act_dim=10, chunk_size=4, d_model=64, n_heads=4, n_layers=2, device="cpu", seed=0
+            )
+            st_ft = ft.train_cfm(obs, act, piece_id=pids, epochs=15, batch_size=32, lr=3e-3)
+            assert st_ft["final_loss"] < st_ft["first_loss"], st_ft
+            ch = ft.sample_chunk(obs[0], num_steps=4, deterministic=True)
+            assert ch.shape == (4, 10)
+            ctrl = ActionChunkController(ft, exec_steps=2, ode_steps=4, temporal_ensemble=True)
+            a0 = ctrl.act(obs[0])
+            a1 = ctrl.act(obs[1])
+            assert a0.shape == (10,) and a1.shape == (10,)
+            ft_path = os.path.join(td, "flow.pt")
+            ft.save(ft_path)
+            ft_loaded = ActionChunkFlowTransformer.load(ft_path, device="cpu")
+            assert np.allclose(
+                ft.sample_chunk(obs[0], num_steps=4, deterministic=True),
+                ft_loaded.sample_chunk(obs[0], num_steps=4, deterministic=True),
+                atol=1e-4,
+            )
+
+            # 4b. Full PyTorch TD-MPC2 (distributional Q + latent dynamics + 10-D tactile head + MPPI)
+            tac = np.abs(rng.normal(0.0, 0.3, (96, 10))).astype(np.float32)
+            ep_ids = np.repeat(np.arange(3, dtype=np.int32), 32)
+            tdwm = TDMPC2WorldModel(
+                obs_dim=20, act_dim=6, latent_dim=32, hidden_dim=64, tactile_dim=10, num_q=3, device="cpu", seed=0
+            )
+            td_st = tdwm.fit(o, a, no, r, tactile=tac, episode_id=ep_ids, horizon=3, epochs=20, batch_size=32)
+            assert td_st["dyn_mse"] < 0.05 and td_st["tactile_loss"] < 0.5, td_st
+            tac_hat = tdwm.predict_tactile(o[:4], a[:4])
+            assert tac_hat.shape == (4, 10) and np.all(tac_hat >= 0.0)
+            td_planner = TDMPC2Planner(tdwm, horizon=3, num_samples=32, num_pi_trajs=4, num_iters=2, seed=0)
+            td_act = td_planner.plan(o[0])
+            assert td_act.shape == (6,) and np.all(np.abs(td_act) <= 1.0)
+            wm_path = os.path.join(td, "tdmpc2.pt")
+            tdwm.save(wm_path)
+            tdwm_loaded = TDMPC2WorldModel.load(wm_path, device="cpu")
+            assert np.allclose(tdwm.encode(o[:2]), tdwm_loaded.encode(o[:2]), atol=1e-4)
 
 
 if __name__ == "__main__":

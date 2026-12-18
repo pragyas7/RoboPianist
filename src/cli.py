@@ -77,16 +77,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_show.add_argument("--out", default="outputs/showcase.html")
 
     p_ds = sub.add_parser("dataset", help="Generate RP1M-style multi-song trajectories via zero-shot kinematic teacher.")
-    p_ds.add_argument("--max-pieces", type=int, default=8)
+    p_ds.add_argument("--max-pieces", type=int, default=16)
+    p_ds.add_argument("--all-builtin", action="store_true", help="Include all 22 unique Conservatory + Legacy scores.")
+    p_ds.add_argument("--full", action="store_true", help="Record full-length pieces instead of excerpts.")
+    p_ds.add_argument("--extra-dir", default=None, help="Optional directory of extra .mid/.mxl scores (e.g. GiantMIDI).")
     p_ds.add_argument("--out", default="outputs/kinematic_teacher_dataset.npz")
 
-    p_flow = sub.add_parser("train-flow", help="Train OT-CFM Flow Matching generalist policy on teacher dataset.")
+    p_flow = sub.add_parser("train-flow", help="Train Action-Chunking Flow Matching Transformer (PyTorch) or NumPy OT-CFM.")
     p_flow.add_argument("--dataset", default="outputs/kinematic_teacher_dataset.npz")
-    p_flow.add_argument("--epochs", type=int, default=80)
-    p_flow.add_argument("--out", default="outputs/flow_generalist.npz")
+    p_flow.add_argument("--backend", choices=("torch", "numpy"), default=None)
+    p_flow.add_argument("--chunk-size", type=int, default=8)
+    p_flow.add_argument("--exec-steps", type=int, default=2)
+    p_flow.add_argument("--epochs", type=int, default=120)
+    p_flow.add_argument("--out", default=None)
 
-    p_wm = sub.add_parser("bench-wm", help="Benchmark Base vs Model-Free RL vs Residual Latent World-Model MPC.")
+    p_wm = sub.add_parser("bench-wm", help="Benchmark Base vs Model-Free RL vs PyTorch TD-MPC2 World-Model MPC.")
     p_wm.add_argument("--rollouts", type=int, default=6)
+    p_wm.add_argument("--backend", choices=("torch", "numpy"), default=None)
+    p_wm.add_argument("--multi-piece", action="store_true", help="Pretrain TD-MPC2 across multi-piece domain randomization.")
+    p_wm.add_argument("--out", default="outputs/tdmpc2_world_model.pt")
 
     return parser
 
@@ -172,28 +181,43 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "dataset":
-        from scripts.benchmark_ladder import CONSERVATORY_SUITE
-        from scripts.generate_dataset import generate_dataset
+        from scripts.generate_dataset import collect_score_entries, generate_dataset
 
-        generate_dataset(CONSERVATORY_SUITE[: args.max_pieces], out_path=args.out)
+        entries = collect_score_entries(
+            max_pieces=args.max_pieces,
+            all_builtin=args.all_builtin,
+            extra_dir=args.extra_dir,
+        )
+        generate_dataset(entries, out_path=args.out, full=args.full)
         return 0
 
     if args.command == "train-flow":
         from scripts.train_flow_generalist import main as flow_main
 
-        sys.argv = [
+        flow_argv = [
             "train_flow_generalist.py",
             "--dataset", args.dataset,
+            "--chunk-size", str(args.chunk_size),
+            "--exec-steps", str(args.exec_steps),
             "--epochs", str(args.epochs),
-            "--out", args.out,
         ]
+        if args.backend:
+            flow_argv.extend(["--backend", args.backend])
+        if args.out:
+            flow_argv.extend(["--out", args.out])
+        sys.argv = flow_argv
         flow_main()
         return 0
 
     if args.command == "bench-wm":
         from scripts.benchmark_world_model import main as wm_main
 
-        sys.argv = ["benchmark_world_model.py", "--rollouts", str(args.rollouts)]
+        wm_argv = ["benchmark_world_model.py", "--rollouts", str(args.rollouts), "--out", args.out]
+        if args.backend:
+            wm_argv.extend(["--backend", args.backend])
+        if args.multi_piece:
+            wm_argv.append("--multi-piece")
+        sys.argv = wm_argv
         wm_main()
         return 0
 

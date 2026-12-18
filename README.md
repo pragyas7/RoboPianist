@@ -12,19 +12,19 @@ Bimanual Shadow Hands (left + right) on independent 6-DOF gantries play MusicXML
    - Joint 2-staff bimanual chord hand-sharing (`redistribute_two_staff_chords`), automatically rescuing unplayable wide-chord inner tones with the opposite hand.
    - Bottom-to-top wide-chord and explicit `<arpeggiate/>` rolling (`expand_rolled_chords`).
    - Cached Viterbi DP solver for right and left hands grounded in exact Shadow Hand kinematics and polyphonic `held_pitches` voice-leading (**97.3%** exact note agreement on the pedagogy benchmark, 100% biomechanical legality).
-3. **MuJoCo Physics & Bimanual Control (`src/control/player.py`, `assets/scene_shadow.xml`, `assets/scene_shadow_hinged.xml`, `assets/scene_dual_arm.xml`)**:
-   - Full Earth gravity (`0 0 -9.81 m/s²`) with active RNE `qfrc_bias` gravity-compensation feedforward, 10 fingertip MuJoCo `<touch>` tactile sensors, double-escapement key re-triggering, and counterweighted key spring preloads—validated on both prismatic keys (`scene_shadow.xml`) and back-pivoted hinged piano levers (`scene_shadow_hinged.xml`, **204/204 = 100.0%** on Bach Minuet).
-   - Whole-body 14-DOF OSQP differential IK controller (`src/control/dual_arm_ik.py`) for dual 7-DOF articulated robot arms (`assets/scene_dual_arm.xml`).
+3. **Modular MuJoCo Physics & Bimanual Control (`src/control/`, `assets/scene_shadow.xml`, `assets/scene_shadow_hinged.xml`, `assets/scene_dual_arm.xml`)**:
+   - Clean 5-module control architecture: `src/control/ik.py` (damped-least-squares finger IK & retract poses), `src/control/gantry_planner.py` (Gauss-Seidel lookahead smoothing, polyphonic frame-locking & pedaling), `src/control/finger_fsm.py` (1 kHz per-finger strike/hold/release FSM, curled-knuckle flips & online Layer B lead adaptation), `src/control/safety_shield.py` (bimanual crossing hover & 1 kHz OSQP Layer A separation shield), and `src/control/player.py` (top-level orchestrator).
+   - Full Earth gravity (`0 0 -9.81 m/s²`) with active RNE `qfrc_bias` gravity-compensation feedforward, 10 fingertip MuJoCo `<touch>` tactile sensors, double-escapement key re-triggering, and counterweighted key spring preloads—validated on prismatic keys (`scene_shadow.xml`), back-pivoted hinged piano levers (`scene_shadow_hinged.xml`, **204/204 = 100.0%** on Bach Minuet), and a **true 62-DOF dual-arm hardware scene** (`assets/scene_dual_arm.xml`: 2× 7-DOF KUKA-class arms + 2× articulated 24-DOF Shadow Hands, 54 actuators, 10 touch sensors, physical same-hand inter-finger collision capsules, **2.40 mm** RMS whole-body OSQP IK tracking via `src/control/dual_arm_ik.py`).
    - Exact X-mirrored left & right Shadow Hands (`0.0001mm` symmetry) with physical RH↔LH palm collision boxes, bimanual crossing hover clearance, and a live 1 kHz OSQP Layer A separation shield (`src/control/servo.py`).
    - Decoupled continuous gantry transport, parallel in-place curled-knuckle white↔black regime switching at `TZ_PRESS = 85mm`, dynamic virtuoso `THJ5` fast-octave tracking, online Layer B adaptive strike-lead, velocity-modulated strikes, and physical key-velocity measurement.
-4. **Concert-Grand Audio & Synthesia HUD Video (`src/audio/piano_synth.py`, `scripts/render_video.py`)**:
-   - 44.1 kHz stereo physical-modeling piano synth (steel-string inharmonicity, velocity-dependent brightness, hammer transients, damper pedal tails, FFT hall reverb) plus zero-dependency Standard MIDI File export and automatic FluidSynth SoundFont backend when installed.
+4. **Concert-Grand SoundFont Audio & Synthesia HUD Video (`src/audio/piano_synth.py`, `scripts/render_video.py`)**:
+   - Automatic **FluidSynth + Concert-Grand SoundFont (`.sf2`)** audio rendering (e.g., FreePats Salamander Grand Yamaha C5 at `assets/piano.sf2`, `-g 1.0` with 0.88 peak normalization), with seamless fallback to the built-in 44.1 kHz stereo physical-modeling piano synth + zero-dependency Standard MIDI File export.
    - Headless offscreen video renderer (`av`/H.264 `.mp4` or `.webp`) with live 3D glowing keys (gold RH / cyan LH), Synthesia-style falling-note preview ribbon, synchronized 88-key mini-keyboard, sustain-pedal badge, and timeline HUD overlay, plus an HTML concert showcase generator (`scripts/build_showcase.py`).
-5. **Residual RL, OT-CFM Flow Generalist & World-Model MPC (`src/rl/`)**:
+5. **Residual RL, PyTorch Flow Matching Transformer & TD-MPC2 World-Model MPC (`src/rl/`)**:
    - Gymnasium-compatible `BimanualPianoResidualEnv` (`src/rl/env.py`) with physics domain randomization (`±10%` key stiffness, `±8%` actuator gain) layering bounded 16-DOF gantry/finger residuals over the nominal DP+IK controller.
-   - Pure-NumPy OpenAI-ES/ARS trainer (`scripts/train_residual_rl.py`, optional `--backend sb3` PPO) that lifts Chopin *Revolutionary Étude*'s rapid octave passage from **37/44 (84.1%)** nominal up to **43/44 (97.7%, 0 strays)** in 6 iterations (`outputs/residual_policy.npz`).
-   - **Zero-Shot Kinematic Teacher Dataset & OT-CFM Flow Matching Generalist** (`scripts/generate_dataset.py`, `src/rl/flow_policy.py`, `scripts/train_flow_generalist.py`): records RP1M-style multi-song key-anchored trajectories across the conservatory repertoire and trains an Optimal-Transport Conditional Flow Matching velocity network with 8-step ODE sampling (`outputs/flow_generalist.npz`).
-   - **Contact-Aware Residual Latent World-Model + Online MPPI MPC** (`src/rl/world_model.py`, `scripts/benchmark_world_model.py`): TD-MPC2-style residual latent dynamics + reward model with vectorized latent-space MPPI planning for rapid sim-to-real adaptation under harsh physics perturbations (`+40%` key stiffness, `-28%` actuator gain, `+4.5mm` lateral drift).
+   - Pure-NumPy OpenAI-ES/ARS trainer (`scripts/train_residual_rl.py`, optional `--backend sb3` PPO) lifting Chopin *Revolutionary Étude*'s rapid octave passage from **37/44 (84.1%)** nominal up to **43/44 (97.7%, 0 strays)** in 6 iterations (`outputs/residual_policy.npz`).
+   - **PyTorch Action-Chunking Flow Matching Transformer (`ActionChunkFlowTransformer`, `src/rl/flow_policy.py`)**: 5.14M-parameter DiT AdaLN-Zero Transformer over `H=8` action chunks with ACT-style receding-horizon/temporal ensembling, trained on Apple MPS GPU across **8,848 transitions (443s, 22 conservatory pieces)** (`outputs/kinematic_teacher_dataset.npz` → `outputs/flow_transformer.pt`; CFM loss `1.3323 → 0.0444`, closed-loop 20 Hz F1 **0.532** on Bach WTC I Prelude — ~8× over 1-step NumPy MLP). Pure-NumPy `ConditionalFlowMatchingPolicy` preserved for zero-torch environments.
+   - **PyTorch TD-MPC2 World Model + Online MPPI MPC (`TDMPC2WorldModel`, `TDMPC2Planner`, `src/rl/world_model.py`)**: 1.11M-parameter SimNorm encoder + multi-step latent dynamics + Two-Hot SymLog distributional reward & 5-head pessimistic LCB Q-ensemble (Polyak EMA target) + **10-D fingertip tactile force prediction head** (`MAE = 0.0218`) + advantage-weighted BC prior policy. Pretrained across multi-piece domain randomization (`--multi-piece`) and adapts online in 6 physical rollouts under severe sim-to-real perturbations (`+65%` key stiffness, `-45%` actuator gain, `+7.0mm` lateral drift on both hands).
 
 ## Quick Start (Unified CLI)
 
@@ -52,13 +52,14 @@ PYTHONPATH=. python -m src.cli eval
 # 6. Train a residual RL policy (pure NumPy ES, or --backend sb3):
 PYTHONPATH=. python -m src.cli train-rl --iters 6 --pop 4 --out outputs/residual_policy.npz
 
-# 7. Generate multi-song teacher dataset, train OT-CFM Flow Matching generalist & benchmark World-Model MPC:
-PYTHONPATH=. python -m src.cli dataset --max-pieces 8 --out outputs/kinematic_teacher_dataset.npz
-PYTHONPATH=. python -m src.cli train-flow --epochs 100 --out outputs/flow_generalist.npz
-PYTHONPATH=. python -m src.cli bench-wm --rollouts 6
+# 7. Generate 22-piece teacher dataset, train PyTorch Action-Chunking Flow Transformer & TD-MPC2 World Model (MPS/CUDA/CPU):
+PYTHONPATH=. python -m src.cli dataset --all-builtin --max-pieces 22 --out outputs/kinematic_teacher_dataset.npz
+PYTHONPATH=. python -m src.cli train-flow --backend torch --chunk-size 8 --exec-steps 2 --epochs 160 --out outputs/flow_transformer.pt
+PYTHONPATH=. python -m src.cli bench-wm --backend torch --multi-piece --rollouts 6 --out outputs/tdmpc2_world_model.pt
 
-# 8. Tune DP fingering cost weights & build HTML showcase gallery:
-PYTHONPATH=. python -m src.cli tune-dp --trials 20
+# 8. Run full-length (--full) concert marathon stress tests, tune DP costs & build HTML showcase:
+PYTHONPATH=. python scripts/bench_full_length.py --json-out outputs/full_length_bench.json
+PYTHONPATH=. python -m src.cli tune-dp --trials 25
 PYTHONPATH=. python -m src.cli showcase --out outputs/showcase.html
 
 # 9. Watch live interactive MuJoCo playback (macOS requires mjpython):
@@ -73,7 +74,7 @@ A note counts as played at 9mm of key travel (keys bottom at 12mm).
 
 | Plan | Hands | Result | Median Latency | Strays |
 | --- | --- | --- | ---: | ---: |
-| `bach_plan.json` (Bach Minuet in G) | Both | **PASS** 204/204 | 12ms | 0 |
+| `bach_plan.json` (Bach Minuet in G) | Both | **PASS** 204/204 | 4ms | 0 |
 | `swan.json` (Swan Lake Theme) | Both | **PASS** 326/326 | 12ms | 0 |
 | `burgmuller.json` (Burgmüller Arabesque) | Both | **PASS** 353/353 | 12ms | 0 |
 | `gymnopedie.json` (Gymnopédie No. 1) | Right | **PASS** 134/134 | 22ms | 0 |
@@ -103,19 +104,37 @@ Evaluated with the official RoboPianist (Zakka et al., CoRL 2023) **20 Hz Frame-
 
 **Total across all 16 pieces:** 2,190 / 2,205 notes (**99.3%**, 10/16 pieces at 100.0%), **0.806** mean official 20 Hz Frame F1 (vs. OmniPianist 0.550 zero-shot; 12/16 pieces ≥ 0.80), **0.956** mean ±50ms Onset F1 (3 pieces at 1.000), **0 omitted**, **4 strays** (12/16 pieces spotless). Legacy 11-piece suite (`--suite legacy`): 1,429 / 1,464 (**97.6%**), 0 omitted, 3 strays.
 
-### Sim-to-Real Adaptation: Residual Latent World-Model MPC (`python -m src.cli bench-wm`)
+### Full-Length (`--full`) Concert Marathon Stress Tests (`scripts/bench_full_length.py`)
 
-Under severe unmodeled sim-to-real mismatch (`+40%` key stiffness, `-28%` finger actuator gain, `+4.5mm` lateral hand-to-keyboard drift) with a 6-rollout physical adaptation budget:
+Un-windowed, end-to-end MuJoCo executions of entire multi-minute virtuoso concert works under full Earth gravity (`-9.81 m/s²`):
+
+| Piece (Full-Length) | Matched | Hit % | 20 Hz F1 | ±50ms F1 | Omitted | Strays | Median Lat |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chopin Ballade No. 1 in G minor | 4,972/5,020 | **99.0%** | **0.796** | **0.944** | 0 | **0** | 5ms |
+| Chopin Winter Wind Op. 25/11 (storm) | 3,116/3,174 | **98.2%** | 0.710 | 0.860 | 0 | **0** | 18ms |
+| Liszt La Campanella (Paganini No. 3) | 4,010/4,155 | **96.5%** | 0.636 | 0.883 | 0 | 1 | 8ms |
+| Tchaikovsky/Pletnev Pas de Deux (3-staff) | 3,649/3,854 | **94.7%** | 0.663 | 0.877 | 0 | 1 | 7ms |
+
+**Full-length total across 4 concert marathons:** **15,747 / 16,203 notes (97.19%)**, **0.701** mean 20 Hz F1, **0.891** mean ±50ms F1, **0 omitted**, **2 strays total** across 16,203 concert notes.
+
+### Sim-to-Real Adaptation: PyTorch TD-MPC2 World-Model MPC (`python -m src.cli bench-wm --backend torch --multi-piece`)
+
+Under severe unmodeled sim-to-real mismatch (`+65%` key stiffness, `-45%` finger actuator gain, `+7.0mm` lateral hand-to-keyboard drift on both hands) with a 6-rollout physical adaptation budget on Apple MPS GPU (`1.11M` params, 10-D fingertip tactile force MAE `0.0218`):
 
 | Method | Rollouts | Hits | Strays | 20 Hz F1 | ±60ms F1 | Reward |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Unadapted Base Controller (`action=0`) | 0 | 18/44 | 0 | 0.115 | 0.042 | 18.00 |
-| Model-Free Residual RL (ES, HandelBot-style) | 6 | 18/44 | 0 | 0.115 | 0.042 | 18.00 |
-| **Residual Latent World-Model + MPPI MPC (Ours)** | **6** | **23/44** | **0** | **0.148** | **0.080** | **22.37** |
+| Unadapted Base Controller (`action=0`) | 0 | 0/44 | 0 | 0.000 | 0.000 | 0.00 |
+| Model-Free Residual RL (ES, HandelBot-style) | 6 | 0/44 | 0 | 0.000 | 0.000 | 0.00 |
+| **PyTorch TD-MPC2 World-Model MPC (Ours)** | **6** | **25/44** | **0** | **0.066** | **0.077** | **20.53** |
 
-### Quantitative Fingering Evaluation (`python -m src.cli eval`)
+### Quantitative Fingering Evaluation (`python -m src.cli eval` & `tune-dp`)
 
-- **110 / 113 (97.3%)** exact note agreement across 12 canonical RH & LH scales, arpeggios, Hanon, Bach Minuet, and polyphonic chord passages (**100.0%** biomechanical legality, **0.0%** thumb-on-black). Supports `--pig-dir` for Nakamura's PIG dataset.
+- **110 / 113 (97.35%)** exact note agreement across 12 canonical RH & LH scales, arpeggios, Hanon, Bach Minuet, and polyphonic chord passages (**100.0%** biomechanical legality, **0.00%** thumb-on-black).
+- **Nakamura PIG Dataset (150 pieces):** download requires academic registration at `https://beam.kisarazu.ac.jp/saito/research/PianoFingeringDataset/register.php`. Once extracted locally, run:
+  ```bash
+  PYTHONPATH=. python -m src.cli eval --pig-dir /path/to/PianoFingeringDataset_v1.2
+  PYTHONPATH=. python -m src.cli tune-dp --pig-dir /path/to/PianoFingeringDataset_v1.2 --trials 40
+  ```
 
 ## Residual RL Usage
 

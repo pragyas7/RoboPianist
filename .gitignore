@@ -7,5 +7,6 @@ third_party/mujoco_menagerie/
 data/processed/
 docs/archive/
 outputs/
+assets/*.sf2
 sim_debug.txt
 sim_output*.txt

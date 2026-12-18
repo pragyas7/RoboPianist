@@ -237,7 +237,7 @@ def _render_via_fluidsynth(
             wav_p = os.path.join(tmp, "out.wav")
             write_midi_file(mid_p, notes, pedal_intervals)
             subprocess.run(
-                [fs, "-ni", "-F", wav_p, "-r", str(sr), sf2_path, mid_p],
+                [fs, "-ni", "-g", "1.0", "-F", wav_p, "-r", str(sr), sf2_path, mid_p],
                 check=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -245,10 +245,11 @@ def _render_via_fluidsynth(
             with wave.open(wav_p, "r") as w:
                 nch = w.getnchannels()
                 raw = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
-            if nch == 2:
-                return raw.reshape(-1, 2)
-            mono = raw.reshape(-1, 1)
-            return np.hstack([mono, mono])
+            stereo = raw.reshape(-1, 2) if nch == 2 else np.hstack([raw.reshape(-1, 1), raw.reshape(-1, 1)])
+            peak = float(np.max(np.abs(stereo))) if stereo.size else 0.0
+            if peak > 1.0:
+                stereo = np.clip(stereo.astype(np.float64) * (0.88 * 32767.0 / peak), -32767.0, 32767.0).astype(np.int16)
+            return stereo
     except Exception:
         return None
 
