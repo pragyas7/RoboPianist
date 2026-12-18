@@ -99,6 +99,56 @@ def build_action_chunks(
     return np.concatenate(obs_list, axis=0), np.concatenate(chunk_list, axis=0)
 
 
+def build_anchored_chunks(
+    obs: np.ndarray,
+    act_world: np.ndarray,
+    anchor_x: np.ndarray,
+    mirror_sign: np.ndarray,
+    stream_id: Optional[np.ndarray] = None,
+    chunk_size: int = 12,
+    stride: int = 1,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Assemble anchor-consistent single-hand `(obs_t, act_chunk_{t:t+H})` pairs.
+
+    Every step `h in [0..H-1]` inside a chunk expresses its lateral gantry X target
+    relative to the SINGLE chunk-start anchor `anchor_x[t]`:
+        `act_chunk[h, 0] = mirror_sign[t] * (act_world[t+h, 0] - anchor_x[t])`
+    Eliminates mid-chunk anchor teleportation when notes release during the horizon.
+    """
+    obs = np.asarray(obs, dtype=np.float32)
+    act_world = np.asarray(act_world, dtype=np.float32)
+    anchor_x = np.asarray(anchor_x, dtype=np.float32).reshape(-1)
+    mirror_sign = np.asarray(mirror_sign, dtype=np.float32).reshape(-1)
+    n = len(obs)
+    h = max(1, int(chunk_size))
+    st = max(1, int(stride))
+    sids = np.zeros(n, dtype=np.int32) if stream_id is None else np.asarray(stream_id, dtype=np.int32)
+
+    obs_list: List[np.ndarray] = []
+    chunk_list: List[np.ndarray] = []
+    start = 0
+    while start < n:
+        end = start + 1
+        while end < n and sids[end] == sids[start]:
+            end += 1
+        seg_len = end - start
+        if seg_len >= 1:
+            seg_o = obs[start:end]
+            seg_a = act_world[start:end]
+            seg_anc = anchor_x[start:end]
+            seg_sgn = mirror_sign[start:end]
+            pad_a = np.concatenate([seg_a, np.repeat(seg_a[-1:], h - 1, axis=0)], axis=0)
+            starts = np.arange(0, seg_len, st)
+            idx = starts[:, None] + np.arange(h)[None, :]
+            chunks = pad_a[idx].copy()  # (len(starts), H, 25)
+            chunks[:, :, 0] = seg_sgn[starts, None] * (chunks[:, :, 0] - seg_anc[starts, None])
+            obs_list.append(seg_o[starts])
+            chunk_list.append(chunks)
+        start = end
+
+    return np.concatenate(obs_list, axis=0), np.concatenate(chunk_list, axis=0)
+
+
 # ======================================================================
 # 1. Pure-NumPy 1-Step OT-CFM Baseline (Zero-Dependency Fallback)
 # ======================================================================
@@ -331,14 +381,18 @@ if HAS_TORCH:
             return self.mlp(emb)
 
     class _AdaLNTransformerBlock(nn.Module):
-        """Diffusion Transformer (DiT) block with AdaLN-Zero conditioning."""
+        """Diffusion Transformer (DiT) block with AdaLN-Zero & Flash/MPS SDPA."""
 
         def __init__(self, d_model: int, n_heads: int, dropout: float = 0.05) -> None:
             super().__init__()
+            assert d_model % n_heads == 0, "d_model must be divisible by n_heads"
+            self.n_heads = int(n_heads)
+            self.head_dim = int(d_model) // int(n_heads)
+            self.attn_drop = float(dropout)
             self.norm1 = nn.LayerNorm(d_model, elementwise_affine=False)
-            self.attn = nn.MultiheadAttention(
-                d_model, n_heads, dropout=dropout, batch_first=True
-            )
+            self.qkv = nn.Linear(d_model, 3 * d_model)
+            self.proj = nn.Linear(d_model, d_model)
+            self.proj_drop = nn.Dropout(dropout)
             self.norm2 = nn.LayerNorm(d_model, elementwise_affine=False)
             self.ffn = nn.Sequential(
                 nn.Linear(d_model, d_model * 4),
@@ -356,9 +410,13 @@ if HAS_TORCH:
             nn.init.zeros_(self.ada_ln[1].bias)
 
         def forward(self, x: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
+            B, H, D = x.shape
             shift1, scale1, gate1, shift2, scale2, gate2 = self.ada_ln(cond).chunk(6, dim=-1)
             h1 = self.norm1(x) * (1.0 + scale1[:, None, :]) + shift1[:, None, :]
-            attn_out, _ = self.attn(h1, h1, h1, need_weights=False)
+            qkv = self.qkv(h1).view(B, H, 3, self.n_heads, self.head_dim)
+            q, k, v = qkv.permute(2, 0, 3, 1, 4)
+            attn_out = F.scaled_dot_product_attention(q, k, v, dropout_p=0.0)
+            attn_out = self.proj_drop(self.proj(attn_out.transpose(1, 2).reshape(B, H, D)))
             x = x + gate1[:, None, :] * attn_out
 
             h2 = self.norm2(x) * (1.0 + scale2[:, None, :]) + shift2[:, None, :]
@@ -497,12 +555,23 @@ class ActionChunkFlowTransformer:
         epochs: int = 120,
         batch_size: int = 256,
         lr: float = 1e-3,
-        weight_decay: float = 1e-4,
+        weight_decay: float = 5e-4,
         ema_decay: float = 0.992,
-        horizon_decay: float = 0.10,
+        horizon_decay: float = 0.08,
+        obs_noise_std: float = 0.03,
+        gantry_loss_weight: float = 2.5,
+        obs_val: Optional[np.ndarray] = None,
+        act_val: Optional[np.ndarray] = None,
+        resume: bool = False,
+        log_every: int = 0,
         seed: int = 42,
     ) -> Dict[str, float]:
-        """Train Action-Chunking Flow Transformer with OT-CFM on MPS/CUDA/CPU."""
+        """Train Action-Chunking Flow Transformer with OT-CFM on MPS/CUDA/CPU.
+
+        Supports state-noise augmentation (`obs_noise_std`), gantry-weighted CFM loss,
+        unseen-song validation tracking (restoring best-val EMA weights), and `resume=True`
+        for online DAgger fine-tuning.
+        """
         torch.manual_seed(seed)
         if act.ndim == 2:
             obs_c, act_c = build_action_chunks(obs, act, piece_id=piece_id, chunk_size=self.chunk_size)
@@ -510,15 +579,31 @@ class ActionChunkFlowTransformer:
             obs_c = np.asarray(obs, dtype=np.float32)
             act_c = np.asarray(act, dtype=np.float32)
 
-        self.fit_normalizers(obs_c, act_c)
+        if not resume:
+            self.fit_normalizers(obs_c, act_c)
         obs_t = torch.from_numpy(((obs_c - self.obs_mean) / self.obs_std).astype(np.float32)).to(self.device)
         act_t = torch.from_numpy(((act_c - self.act_mean) / self.act_std).astype(np.float32)).to(self.device)
 
-        # Emphasize near-horizon steps slightly so closed-loop onset timing is razor-sharp
+        has_val = obs_val is not None and act_val is not None and len(obs_val) > 0
+        if has_val:
+            ov = np.asarray(obs_val, dtype=np.float32)
+            av = np.asarray(act_val, dtype=np.float32)
+            obs_vt = torch.from_numpy(((ov - self.obs_mean) / self.obs_std).astype(np.float32)).to(self.device)
+            act_vt = torch.from_numpy(((av - self.act_mean) / self.act_std).astype(np.float32)).to(self.device)
+
+        # Near-horizon emphasis + higher precision weight on gantry (tx, ty, tz)
         h_weights = torch.exp(
             -horizon_decay * torch.arange(self.chunk_size, device=self.device, dtype=torch.float32)
         )
         h_weights = (h_weights / h_weights.mean()).view(1, self.chunk_size, 1)
+
+        d_weights = torch.ones(self.act_dim, device=self.device, dtype=torch.float32)
+        if self.act_dim >= 3:
+            d_weights[:3] = float(gantry_loss_weight)
+            if self.act_dim == 50:
+                d_weights[25:28] = float(gantry_loss_weight)
+        d_weights = (d_weights / d_weights.mean()).view(1, 1, self.act_dim)
+        loss_weights = h_weights * d_weights
 
         optimizer = torch.optim.AdamW(self.net.parameters(), lr=lr, weight_decay=weight_decay)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=lr * 0.05)
@@ -526,19 +611,25 @@ class ActionChunkFlowTransformer:
         n = obs_t.shape[0]
         first_loss = 0.0
         last_loss = 0.0
+        best_val = float("inf")
+        best_ema_state = None
         self.net.train()
 
+        ema_step = 0
         for ep in range(1, epochs + 1):
-            perm = torch.randperm(n, device=self.device)
-            ep_loss = 0.0
+            perm = torch.randperm(n).to(self.device)
+            ep_loss_t = torch.tensor(0.0, device=self.device)
             n_batches = 0
+            cur_ema = ema_decay if (ep > 5 or resume) else 0.90
+            cur_ema4 = cur_ema ** 4
             for start in range(0, n, batch_size):
                 idx = perm[start : start + batch_size]
                 ob = obs_t[idx]
+                if obs_noise_std > 0.0:
+                    ob = ob + torch.randn_like(ob) * obs_noise_std
                 a1 = act_t[idx]
                 bs = ob.shape[0]
 
-                # OT-CFM with logit-normal flow-time bias (concentrates capacity on tau in [0.15, 0.85])
                 a0 = torch.randn_like(a1)
                 tau = torch.sigmoid(torch.randn(bs, device=self.device) * 0.85)
                 t_view = tau.view(bs, 1, 1)
@@ -546,32 +637,69 @@ class ActionChunkFlowTransformer:
                 u_target = a1 - a0
 
                 pred = self.net(ob, a_tau, tau)
-                loss = torch.mean(h_weights * (pred - u_target) ** 2)
+                loss = torch.mean(loss_weights * (pred - u_target) ** 2)
 
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.net.parameters(), 1.5)
                 optimizer.step()
-                self._update_ema(decay=ema_decay if ep > 5 else 0.90)
+                ema_step += 1
+                if ema_step % 4 == 0:
+                    self._update_ema(decay=cur_ema4)
 
-                ep_loss += float(loss.item())
+                ep_loss_t = ep_loss_t + loss.detach()
                 n_batches += 1
 
+            self._update_ema(decay=cur_ema)
             scheduler.step()
-            avg_loss = ep_loss / max(1, n_batches)
+            avg_loss = float(ep_loss_t.item()) / max(1, n_batches)
             if ep == 1:
                 first_loss = avg_loss
             last_loss = avg_loss
 
+            v_loss = None
+            if has_val and (ep % 5 == 0 or ep == epochs):
+                self.ema_net.eval()
+                with torch.no_grad():
+                    v_gen = torch.Generator(device="cpu").manual_seed(1234)
+                    v_loss_t = torch.tensor(0.0, device=self.device)
+                    v_nb = 0
+                    for vs in range(0, len(obs_vt), batch_size):
+                        vob = obs_vt[vs : vs + batch_size]
+                        va1 = act_vt[vs : vs + batch_size]
+                        vbs = vob.shape[0]
+                        va0 = torch.randn(va1.shape, generator=v_gen).to(self.device)
+                        vtau = torch.sigmoid(torch.randn((vbs,), generator=v_gen) * 0.85).to(self.device)
+                        vt_v = vtau.view(vbs, 1, 1)
+                        va_t = (1.0 - vt_v) * va0 + vt_v * va1
+                        vpred = self.ema_net(vob, va_t, vtau)
+                        v_loss_t = v_loss_t + torch.mean(loss_weights * (vpred - (va1 - va0)) ** 2)
+                        v_nb += 1
+                    v_loss = float(v_loss_t.item()) / max(1, v_nb)
+                    if v_loss < best_val:
+                        best_val = v_loss
+                        best_ema_state = {k: v.detach().cpu().clone() for k, v in self.ema_net.state_dict().items()}
+                self.net.train()
+
+            if log_every > 0 and (ep == 1 or ep % log_every == 0 or ep == epochs):
+                v_str = f" val={v_loss:.4f} (best={best_val:.4f})" if v_loss is not None else ""
+                print(f"  [ep {ep:3d}/{epochs}] train_cfm={avg_loss:.4f}{v_str}", flush=True)
+
+        if best_ema_state is not None:
+            self.ema_net.load_state_dict({k: v.to(self.device) for k, v in best_ema_state.items()})
+
         self.net.eval()
         self.ema_net.eval()
-        return {
+        out_stats = {
             "first_loss": first_loss,
             "final_loss": last_loss,
             "epochs": float(epochs),
             "num_chunks": float(n),
             "num_params": float(self.num_parameters),
         }
+        if has_val:
+            out_stats["best_val_loss"] = best_val
+        return out_stats
 
     @torch.no_grad()
     def sample_chunk(
@@ -734,3 +862,108 @@ class ActionChunkController:
         self._chunk_offset += 1
         self._step += 1
         return action
+
+
+class MirroredBimanualController:
+    """Batched world-space ACT controller running ONE canonical Z2-equivariant policy on RH & LH.
+
+    Decodes each predicted `(H, 25)` canonical chunk into world X coordinates
+    (`anchor_x(t_0) + mirror_sign * pred_tx_rel`) BEFORE temporal ensembling so
+    overlapping chunks never experience mid-chunk anchor jumps across note releases.
+    """
+
+    def __init__(
+        self,
+        policy: ActionChunkFlowTransformer,
+        exec_steps: int = 2,
+        ode_steps: int = 8,
+        temporal_ensemble: bool = True,
+        ensemble_k: float = 0.35,
+    ) -> None:
+        self.policy = policy
+        self.exec_steps = max(1, min(int(exec_steps), policy.chunk_size))
+        self.ode_steps = int(ode_steps)
+        self.temporal_ensemble = bool(temporal_ensemble)
+        self.ensemble_k = float(ensemble_k)
+        self._step = 0
+        self._histories: Dict[str, List[Tuple[int, np.ndarray]]] = {"rh": [], "lh": []}
+        self._active_chunks: Dict[str, Optional[np.ndarray]] = {"rh": None, "lh": None}
+        self._chunk_offset = 0
+
+    def reset(self) -> None:
+        self._step = 0
+        self._histories = {"rh": [], "lh": []}
+        self._active_chunks = {"rh": None, "lh": None}
+        self._chunk_offset = 0
+
+    def act_pair(
+        self,
+        obs_rh: Optional[np.ndarray],
+        ax_rh: float,
+        obs_lh: Optional[np.ndarray],
+        ax_lh: float,
+    ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        """Return `(world_act_rh_25, world_act_lh_25)` in a single batched GPU ODE call."""
+        need_query = (
+            (self._step % self.exec_steps == 0)
+            or (obs_rh is not None and not self._histories["rh"] and self._active_chunks["rh"] is None)
+            or (obs_lh is not None and not self._histories["lh"] and self._active_chunks["lh"] is None)
+        )
+        if need_query:
+            batch_obs = []
+            keys = []
+            anchors = []
+            signs = []
+            if obs_rh is not None:
+                batch_obs.append(obs_rh)
+                keys.append("rh")
+                anchors.append(float(ax_rh))
+                signs.append(1.0)
+            if obs_lh is not None:
+                batch_obs.append(obs_lh)
+                keys.append("lh")
+                anchors.append(float(ax_lh))
+                signs.append(-1.0)
+            if batch_obs:
+                chunks = self.policy.sample_chunk(
+                    np.stack(batch_obs, axis=0),
+                    num_steps=self.ode_steps,
+                    deterministic=True,
+                )
+                h = self.policy.chunk_size
+                for i, k in enumerate(keys):
+                    w_chunk = chunks[i].copy()
+                    # Decode canonical tx_rel -> world tx using chunk-start anchor_x(t_0)
+                    w_chunk[:, 0] = anchors[i] + signs[i] * w_chunk[:, 0]
+                    if self.temporal_ensemble:
+                        self._histories[k].append((self._step, w_chunk))
+                        self._histories[k] = [
+                            (s0, c) for (s0, c) in self._histories[k] if (self._step - s0) < h
+                        ]
+                    else:
+                        self._active_chunks[k] = w_chunk
+                self._chunk_offset = 0
+
+        out: Dict[str, Optional[np.ndarray]] = {"rh": None, "lh": None}
+        for k, present in (("rh", obs_rh is not None), ("lh", obs_lh is not None)):
+            if not present:
+                continue
+            if self.temporal_ensemble:
+                preds = []
+                weights = []
+                for s0, c in self._histories[k]:
+                    age = self._step - s0
+                    if 0 <= age < len(c):
+                        preds.append(c[age])
+                        weights.append(math.exp(-self.ensemble_k * age))
+                w = np.asarray(weights, dtype=np.float32)
+                w /= float(np.sum(w)) + 1e-8
+                out[k] = np.tensordot(w, np.stack(preds, axis=0), axes=([0], [0])).astype(np.float32)
+            else:
+                ch = self._active_chunks[k]
+                idx = min(self._chunk_offset, len(ch) - 1)
+                out[k] = ch[idx].astype(np.float32)
+
+        self._chunk_offset += 1
+        self._step += 1
+        return out["rh"], out["lh"]

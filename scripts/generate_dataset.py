@@ -23,11 +23,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import glob
 import os
 import sys
 import time
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import mujoco
 import numpy as np
@@ -35,7 +36,7 @@ import numpy as np
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from scripts.benchmark_ladder import CONSERVATORY_SUITE, LEGACY_SUITE, LadderEntry, prepare_entry_events
-from src.control.player import KEY_DOWN, HandPlayer, schedule_notes
+from src.control.player import KEY_DOWN, TY_NOMINAL, TZ_PRESS, HandPlayer, schedule_notes
 
 # Compact 50-DOF key-anchored bimanual actuated target layout:
 # RH: [tx - anchor_x, ty, tz, 22 finger joints] (25) + LH: [tx - anchor_x, ty, tz, 22 finger joints] (25)
@@ -46,17 +47,61 @@ FINGER_JOINT_SUFFIXES = [
     "RFJ4", "RFJ3", "RFJ2", "RFJ1",
     "LFJ5", "LFJ4", "LFJ3", "LFJ2", "LFJ1",
 ]
-ACT_DIM_FULL = 2 * (3 + len(FINGER_JOINT_SUFFIXES))  # 50
-# Translation-invariant observation:
-#   gantry_rel(12) + finger_qpos(44) + tactile(10) + 4-note RH/LH lookahead(48) + keys(88) = 202
+ACT_DIM_SINGLE = 3 + len(FINGER_JOINT_SUFFIXES)  # 25
+ACT_DIM_FULL = 2 * ACT_DIM_SINGLE  # 50
+# Legacy bimanual observation (202-D):
 LOOKAHEAD_NOTES = 4
 LOOKAHEAD_FEATS = 6  # [dx_to_cur_tx, dx_to_anchor0, is_black, finger_norm, dt_onset, dt_release]
 OBS_DIM_TEACHER = 12 + 2 * len(FINGER_JOINT_SUFFIXES) + 10 + 2 * LOOKAHEAD_NOTES * LOOKAHEAD_FEATS + 88  # 202
 
+# Z2 Mirror-Equivariant Single-Hand Canonical Observation (167-D, zero absolute-key shortcut!):
+#   gantry_rel(6) + finger_qpos(22) + finger_qvel(22) + tactile(5) + bimanual_ctx(3)
+#   + finger_next_is_black(5) + 8-note lookahead(8*13=104) = 167
+MIRROR_LOOKAHEAD_NOTES = 8
+MIRROR_LOOKAHEAD_FEATS = 13  # [dx_cur, dx_anc, is_black, finger_oh(5), dt_on, dt_rel, is_active, key_depth, vel]
+OBS_DIM_MIRROR = 6 + 2 * len(FINGER_JOINT_SUFFIXES) + 5 + 3 + 5 + MIRROR_LOOKAHEAD_NOTES * MIRROR_LOOKAHEAD_FEATS  # 167
+ACT_DIM_MIRROR = ACT_DIM_SINGLE  # 25
+
+
+def strip_proprio_mirror_obs(obs: np.ndarray) -> np.ndarray:
+    """Remove self-qpos/qvel/cur_tx causal-confusion shortcuts from 167-D (or 162-D) mirror obs.
+
+    Keeps the 109-D purely score-conditioned + contact-feedback features:
+      - tactile (5) + bimanual partner context (3) + pure-score finger_next_is_black (5) = 13
+      - 8-note lookahead without `dx_cur` (8 x 12 = 96):
+        `[dx_anc, is_black, finger_oh(5), dt_onset, dt_release, is_active, key_depth, vel]`
+    Eliminates copy-current-state freezing (de Haan et al., NeurIPS 2019) completely.
+    """
+    arr = np.asarray(obs, dtype=np.float32)
+    single = arr.ndim == 1
+    x = arr[None, :] if single else arr
+    has_regime = x.shape[1] == OBS_DIM_MIRROR
+    base = 63 if has_regime else 58
+    parts = [x[:, 50:base]]
+    for i in range(MIRROR_LOOKAHEAD_NOTES):
+        off = base + i * MIRROR_LOOKAHEAD_FEATS
+        # Skip off+0 (dx_cur depends on cur_tx); keep off+1..off+13 (12 features)
+        parts.append(x[:, off + 1 : off + MIRROR_LOOKAHEAD_FEATS])
+    out = np.concatenate(parts, axis=1).astype(np.float32)
+    return out[0] if single else out
+
 
 def _anchor_key_x(player: HandPlayer, notes, t: float, fallback_x: float) -> float:
     upcoming = [n for n in notes if n.release >= t - 0.01]
-    if upcoming and upcoming[0].pitch in player._key_box:
+    if not upcoming:
+        return fallback_x
+    # If a chord/cluster is active (or imminent within 30ms), anchor to the mean X of
+    # the LATEST active cluster so sustained bass notes never pin anchor_x behind a leap.
+    active = [n for n in upcoming if n.onset <= t + 0.03]
+    ref_onset = active[-1].onset if active else upcoming[0].onset
+    cluster_xs = [
+        float(player._key_box[n.pitch][0])
+        for n in upcoming
+        if abs(n.onset - ref_onset) <= 0.03 and n.pitch in player._key_box
+    ]
+    if cluster_xs:
+        return float(np.mean(cluster_xs))
+    if upcoming[0].pitch in player._key_box:
         return float(player._key_box[upcoming[0].pitch][0])
     return fallback_x
 
@@ -206,6 +251,145 @@ def apply_teacher_action(
         arm._command(gantry, joints)
 
 
+def extract_hand_mirror_obs(
+    player: HandPlayer,
+    arm,
+    hand_notes,
+    other_arm,
+    t: float,
+) -> Tuple[np.ndarray, float, float]:
+    """Build 162-D Z2 mirror-equivariant canonical single-hand observation.
+
+    Exploits exact RH<->LH X-mirror equivariance (`s = +1` RH, `s = -1` LH)
+    so a single policy controls both hands with zero absolute-key memorization.
+    Returns `(obs_162, anchor_x, mirror_sign)`.
+    """
+    s = 1.0 if arm.hand == "right" else -1.0
+    d = player.data
+    obs = np.zeros(OBS_DIM_MIRROR, dtype=np.float32)
+
+    cur_tx = float(d.qpos[arm._joint_q[arm._gantry_map["tx"]]])
+    cur_ty = float(d.qpos[arm._joint_q[arm._gantry_map["ty"]]])
+    cur_tz = float(d.qpos[arm._joint_q[arm._gantry_map["tz"]]])
+    cur_vx = float(d.qvel[arm._joint_dof[arm._gantry_map["tx"]]])
+    cur_vy = float(d.qvel[arm._joint_dof[arm._gantry_map["ty"]]])
+    cur_vz = float(d.qvel[arm._joint_dof[arm._gantry_map["tz"]]])
+    ax = _anchor_key_x(player, hand_notes, t, cur_tx)
+
+    # 1) Canonical gantry state relative to anchor_x (6)
+    obs[0] = float(np.clip(s * (cur_tx - ax) * 5.0, -3.0, 3.0))
+    obs[1] = float(np.clip((cur_ty - TY_NOMINAL) * 10.0, -3.0, 3.0))
+    obs[2] = float(np.clip((cur_tz - TZ_PRESS) * 20.0, -3.0, 3.0))
+    obs[3] = float(np.clip(s * cur_vx * 0.2, -3.0, 3.0))
+    obs[4] = float(np.clip(cur_vy * 0.2, -3.0, 3.0))
+    obs[5] = float(np.clip(cur_vz * 0.2, -3.0, 3.0))
+
+    # 2) Finger joint positions (22) & velocities (22) — identical across RH/LH under Z2 mirror!
+    c = 6
+    for j_i, suf in enumerate(FINGER_JOINT_SUFFIXES):
+        jn = f"{arm.prefix}_{suf}"
+        if jn in arm._joint_q:
+            obs[c + j_i] = float(d.qpos[arm._joint_q[jn]])
+            obs[c + 22 + j_i] = float(np.clip(d.qvel[arm._joint_dof[jn]] * 0.05, -3.0, 3.0))
+    c += 44
+
+    # 3) Fingertip tactile forces for this hand (5)
+    for f in range(1, 6):
+        sadr = player._touch_sensors.get(f"{arm.prefix}_touch_{f}")
+        if sadr is not None:
+            obs[c + (f - 1)] = float(np.tanh(float(d.sensordata[sadr]) * 0.2))
+    c += 5
+
+    # 4) Bimanual partner separation context (3)
+    if other_arm is not None:
+        o_tx = float(d.qpos[other_arm._joint_q[other_arm._gantry_map["tx"]]])
+        o_tz = float(d.qpos[other_arm._joint_q[other_arm._gantry_map["tz"]]])
+        # Always positive when RH is to the right of LH: s * (cur_tx - o_tx) == (rh_tx - lh_tx)
+        sep_x = s * (cur_tx - o_tx)
+        obs[c + 0] = float(np.clip(sep_x * 2.0, -1.0, 3.0))
+        obs[c + 1] = float(np.clip((o_tz - cur_tz) * 10.0, -2.0, 2.0))
+        o_active = any(
+            float(d.sensordata[player._touch_sensors[f"{other_arm.prefix}_touch_{f}"]]) > 0.1
+            for f in range(1, 6)
+            if f"{other_arm.prefix}_touch_{f}" in player._touch_sensors
+        )
+        obs[c + 2] = 1.0 if o_active else 0.0
+    else:
+        obs[c + 0] = 2.0
+    c += 3
+
+    # 4b) Pure-score per-finger upcoming regime (5): 1.0 if finger's next note is black or unused
+    future_all = [n for n in hand_notes if n.release >= t - 0.01]
+    for f in range(1, 6):
+        nxt_f = next((n for n in future_all if int(n.finger) == f), None)
+        obs[c + (f - 1)] = 1.0 if (nxt_f is None or player._key_black.get(nxt_f.pitch, False)) else 0.0
+    c += 5
+
+    # 5) 8-note canonical score lookahead (8 x 13 = 104)
+    upcoming = future_all[:MIRROR_LOOKAHEAD_NOTES]
+    for i in range(MIRROR_LOOKAHEAD_NOTES):
+        off = c + i * MIRROR_LOOKAHEAD_FEATS
+        if i >= len(upcoming):
+            # Clean sentinel padding for inactive slots
+            obs[off + 8] = 1.0   # dt_onset far future
+            obs[off + 9] = 1.5   # dt_release far future
+            continue
+        n = upcoming[i]
+        kx = float(player._key_box[n.pitch][0]) if n.pitch in player._key_box else cur_tx
+        is_b = 1.0 if player._key_black.get(n.pitch, False) else 0.0
+        dt_on = float(np.clip(n.onset - t, -0.35, 1.0))
+        dt_rel = float(np.clip(n.release - t, -0.10, 1.5))
+        is_act = 1.0 if (n.onset - 0.035 <= t <= n.release) else 0.0
+        qadr = player._key_q.get(n.pitch)
+        kdepth = (
+            float(np.clip(float(d.qpos[qadr]) * player._key_scale.get(n.pitch, 1.0) / KEY_DOWN, 0.0, 1.5))
+            if qadr is not None
+            else 0.0
+        )
+        obs[off + 0] = float(np.clip(s * (kx - cur_tx) * 5.0, -3.0, 3.0))
+        obs[off + 1] = float(np.clip(s * (kx - ax) * 5.0, -3.0, 3.0))
+        obs[off + 2] = is_b
+        if 1 <= int(n.finger) <= 5:
+            obs[off + 3 + (int(n.finger) - 1)] = 1.0
+        obs[off + 8] = dt_on
+        obs[off + 9] = dt_rel
+        obs[off + 10] = is_act
+        obs[off + 11] = kdepth
+        obs[off + 12] = float(np.clip(n.velocity / 127.0, 0.1, 1.0))
+
+    return obs, ax, s
+
+
+def extract_hand_world_action(arm) -> np.ndarray:
+    """Extract 25-D world-space target `[tx_world, ty, tz, 22 finger joints]` for one arm."""
+    act = np.zeros(ACT_DIM_MIRROR, dtype=np.float32)
+    act[0] = float(arm._gantry[0])
+    act[1] = float(arm._gantry[1])
+    act[2] = float(arm._gantry[2])
+    for j_i, suf in enumerate(FINGER_JOINT_SUFFIXES):
+        jn = f"{arm.prefix}_{suf}"
+        act[3 + j_i] = float(arm._joints.get(jn, 0.0))
+    return act
+
+
+def apply_hand_world_action(arm, act_world: np.ndarray) -> None:
+    """Apply a 25-D world-space target `[tx_world, ty, tz, 22 finger joints]` to one arm."""
+    a = np.asarray(act_world, dtype=float).reshape(ACT_DIM_MIRROR)
+    gantry = a[:3].copy()
+    for ax_i, axis_n in enumerate(("tx", "ty", "tz")):
+        lo, hi = arm._joint_range[arm._gantry_map[axis_n]]
+        gantry[ax_i] = float(np.clip(gantry[ax_i], lo, hi))
+    joints = dict(arm._joints)
+    for j_i, suf in enumerate(FINGER_JOINT_SUFFIXES):
+        jn = f"{arm.prefix}_{suf}"
+        if jn in joints:
+            lo, hi = arm._joint_range[jn]
+            joints[jn] = float(np.clip(a[3 + j_i], lo, hi))
+    arm._gantry = gantry
+    arm._joints = joints
+    arm._command(gantry, joints)
+
+
 def collect_score_entries(
     max_pieces: int = 16,
     all_builtin: bool = False,
@@ -290,6 +474,196 @@ def record_entry_trajectory(
     }
 
 
+def record_mirror_trajectory(
+    entry: LadderEntry,
+    piece_idx: int,
+    sample_hz: float = 40.0,
+    full: bool = False,
+    max_sec: Optional[float] = None,
+) -> Dict[str, np.ndarray]:
+    """Run zero-shot HandPlayer and record Z2 mirror-equivariant single-hand streams.
+
+    Stores world-space 25-D targets + per-step `anchor_x` and `mirror_sign` so
+    `build_anchored_chunks()` can rebase every H-step action chunk to a single
+    constant `anchor_x(t_0)` with zero mid-chunk anchor jumps.
+    """
+    eff_entry = entry
+    if max_sec is not None and full:
+        eff_entry = LadderEntry(entry.tier, entry.title, entry.score_path, entry.hands, (0.0, float(max_sec)))
+        all_ev, hands = prepare_entry_events(eff_entry, full=False)
+    else:
+        all_ev, hands = prepare_entry_events(entry, full=full)
+        if max_sec is not None:
+            all_ev = [e for e in all_ev if e["onset_sec"] <= float(max_sec)]
+    if len(all_ev) < 2:
+        return {}
+
+    rh_notes = schedule_notes(all_ev, staff=1)
+    lh_notes = schedule_notes(all_ev, staff=2)
+
+    player = HandPlayer()
+    dt = float(player.model.opt.timestep)
+    stride = max(1, int(round(1.0 / (sample_hz * dt))))
+
+    rh_obs, rh_act, rh_anc = [], [], []
+    lh_obs, lh_act, lh_anc = [], [], []
+    use_rh = bool(rh_notes) and hands in ("right", "both")
+    use_lh = bool(lh_notes) and hands in ("left", "both") and player.lh is not None
+    sched_cache: Dict[str, list] = {}
+
+    def _on_step(step_idx: int, t: float, model: mujoco.MjModel, data: mujoco.MjData) -> None:
+        if step_idx % stride != 0:
+            return
+        if not sched_cache:
+            sched_cache["rh"] = (
+                [n for cl, _, _ in player.rh._fitted for n in cl]
+                if (use_rh and hasattr(player.rh, "_fitted"))
+                else rh_notes
+            )
+            sched_cache["lh"] = (
+                [n for cl, _, _ in player.lh._fitted for n in cl]
+                if (use_lh and player.lh is not None and hasattr(player.lh, "_fitted"))
+                else lh_notes
+            )
+        if use_rh:
+            o_r, ax_r, _ = extract_hand_mirror_obs(player, player.rh, sched_cache["rh"], player.lh, t)
+            rh_obs.append(o_r)
+            rh_act.append(extract_hand_world_action(player.rh))
+            rh_anc.append(ax_r)
+        if use_lh:
+            o_l, ax_l, _ = extract_hand_mirror_obs(player, player.lh, sched_cache["lh"], player.rh, t)
+            lh_obs.append(o_l)
+            lh_act.append(extract_hand_world_action(player.lh))
+            lh_anc.append(ax_l)
+
+    res = player.play(all_ev, viewer=False, hands=hands, on_step=_on_step)
+
+    obs_parts, act_parts, anc_parts, sign_parts, stream_parts, pid_parts = [], [], [], [], [], []
+    if len(rh_obs) >= 2:
+        n_r = len(rh_obs)
+        obs_parts.append(np.stack(rh_obs, axis=0))
+        act_parts.append(np.stack(rh_act, axis=0))
+        anc_parts.append(np.asarray(rh_anc, dtype=np.float32))
+        sign_parts.append(np.ones(n_r, dtype=np.float32))
+        stream_parts.append(np.full(n_r, piece_idx * 2, dtype=np.int32))
+        pid_parts.append(np.full(n_r, piece_idx, dtype=np.int32))
+    if len(lh_obs) >= 2:
+        n_l = len(lh_obs)
+        obs_parts.append(np.stack(lh_obs, axis=0))
+        act_parts.append(np.stack(lh_act, axis=0))
+        anc_parts.append(np.asarray(lh_anc, dtype=np.float32))
+        sign_parts.append(np.full(n_l, -1.0, dtype=np.float32))
+        stream_parts.append(np.full(n_l, piece_idx * 2 + 1, dtype=np.int32))
+        pid_parts.append(np.full(n_l, piece_idx, dtype=np.int32))
+
+    if not obs_parts:
+        return {}
+    return {
+        "obs": np.concatenate(obs_parts, axis=0),
+        "action": np.concatenate(act_parts, axis=0),
+        "anchor_x": np.concatenate(anc_parts, axis=0),
+        "mirror_sign": np.concatenate(sign_parts, axis=0),
+        "stream_id": np.concatenate(stream_parts, axis=0),
+        "piece_id": np.concatenate(pid_parts, axis=0),
+        "duration": np.array(res.duration, dtype=np.float32),
+        "num_strikes": np.array(len(res.strikes), dtype=np.int32),
+        "title": entry.title,
+        "score_path": entry.score_path,
+    }
+
+
+def _record_mirror_worker(args_tuple):
+    entry, piece_idx, sample_hz, full, max_sec = args_tuple
+    return piece_idx, record_mirror_trajectory(
+        entry, piece_idx=piece_idx, sample_hz=sample_hz, full=full, max_sec=max_sec
+    )
+
+
+def generate_mirror_dataset(
+    entries: Sequence[LadderEntry],
+    out_path: str = "outputs/mirror_teacher_dataset.npz",
+    sample_hz: float = 40.0,
+    full: bool = False,
+    max_sec: Optional[float] = 60.0,
+    workers: int = 1,
+) -> dict:
+    """Generate large-scale Z2 mirror-equivariant single-hand dataset (optionally parallelized)."""
+    t0 = time.perf_counter()
+    valid_entries = [e for e in entries if os.path.exists(e.score_path)]
+    tasks = [(e, idx, sample_hz, full, max_sec) for idx, e in enumerate(valid_entries)]
+
+    trajs: Dict[int, dict] = {}
+    if workers > 1 and len(tasks) > 1:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as ex:
+            for pidx, tr in ex.map(_record_mirror_worker, tasks):
+                if tr:
+                    trajs[pidx] = tr
+                    print(
+                        f"[dataset-mirror] ({pidx + 1:2d}/{len(valid_entries)}) {tr['title']:40s} "
+                        f"hand_steps={len(tr['obs']):5d} strikes={int(tr['num_strikes']):4d} "
+                        f"dur={float(tr['duration']):5.1f}s",
+                        flush=True,
+                    )
+    else:
+        for t_arg in tasks:
+            pidx, tr = _record_mirror_worker(t_arg)
+            if tr:
+                trajs[pidx] = tr
+                print(
+                    f"[dataset-mirror] ({pidx + 1:2d}/{len(valid_entries)}) {tr['title']:40s} "
+                    f"hand_steps={len(tr['obs']):5d} strikes={int(tr['num_strikes']):4d} "
+                    f"dur={float(tr['duration']):5.1f}s",
+                    flush=True,
+                )
+
+    ordered_keys = sorted(trajs.keys())
+    all_obs, all_act, all_anc, all_sgn, all_stm, all_pid = [], [], [], [], [], []
+    names, score_paths = [], []
+    total_sim_sec = 0.0
+    for new_pid, old_k in enumerate(ordered_keys):
+        tr = trajs[old_k]
+        all_obs.append(tr["obs"])
+        all_act.append(tr["action"])
+        all_anc.append(tr["anchor_x"])
+        all_sgn.append(tr["mirror_sign"])
+        # Re-index streams cleanly 2*new_pid (+0 RH, +1 LH)
+        is_lh = (tr["mirror_sign"] < 0).astype(np.int32)
+        all_stm.append(np.full(len(tr["obs"]), new_pid * 2, dtype=np.int32) + is_lh)
+        all_pid.append(np.full(len(tr["obs"]), new_pid, dtype=np.int32))
+        names.append(tr["title"])
+        score_paths.append(tr["score_path"])
+        total_sim_sec += float(tr["duration"])
+
+    obs = np.concatenate(all_obs, axis=0)
+    act = np.concatenate(all_act, axis=0)
+    anc = np.concatenate(all_anc, axis=0)
+    sgn = np.concatenate(all_sgn, axis=0)
+    stm = np.concatenate(all_stm, axis=0)
+    pid = np.concatenate(all_pid, axis=0)
+    wall = time.perf_counter() - t0
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    np.savez_compressed(
+        out_path,
+        mode=np.array("mirror"),
+        obs=obs,
+        action=act,
+        anchor_x=anc,
+        mirror_sign=sgn,
+        stream_id=stm,
+        piece_id=pid,
+        piece_names=np.array(names),
+        score_paths=np.array(score_paths),
+        sample_hz=np.array(sample_hz, dtype=np.float32),
+        full_length=np.array(bool(full)),
+    )
+    print(
+        f"[dataset-mirror] Saved {len(obs)} canonical single-hand frames ({total_sim_sec:.1f}s bimanual, "
+        f"{sample_hz:.0f} Hz) across {len(names)} pieces in {wall:.1f}s ({len(obs)/max(wall,1e-3):.0f} frames/s) -> {out_path}"
+    )
+    return {"transitions": len(obs), "pieces": len(names), "wall_sec": wall, "path": out_path}
+
+
 def generate_dataset(
     entries: Sequence[LadderEntry],
     out_path: str = "outputs/kinematic_teacher_dataset.npz",
@@ -351,19 +725,36 @@ def generate_dataset(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate RP1M-style bimanual dataset via zero-shot kinematic teacher.")
-    parser.add_argument("--out", default="outputs/kinematic_teacher_dataset.npz")
+    parser.add_argument("--out", default=None)
+    parser.add_argument("--mode", choices=("mirror", "bimanual"), default="bimanual")
     parser.add_argument("--max-pieces", type=int, default=16, help="Max pieces to record (0 = all).")
     parser.add_argument("--all-builtin", action="store_true", help="Include all 22 unique Conservatory + Legacy scores.")
     parser.add_argument("--full", action="store_true", help="Record full-length pieces instead of excerpts.")
+    parser.add_argument("--max-sec", type=float, default=None, help="Optional cap in seconds per piece (mirror mode).")
+    parser.add_argument("--workers", type=int, default=1, help="Parallel worker processes (mirror mode).")
     parser.add_argument("--extra-dir", default=None, help="Optional folder of extra .mid/.mxl scores (e.g. GiantMIDI).")
-    parser.add_argument("--hz", type=float, default=20.0)
+    parser.add_argument("--hz", type=float, default=None)
     args = parser.parse_args()
     entries = collect_score_entries(
         max_pieces=args.max_pieces,
         all_builtin=args.all_builtin,
         extra_dir=args.extra_dir,
     )
-    generate_dataset(entries, out_path=args.out, sample_hz=args.hz, full=args.full)
+    if args.mode == "mirror":
+        out = args.out or "outputs/mirror_teacher_dataset.npz"
+        hz = args.hz if args.hz is not None else 40.0
+        generate_mirror_dataset(
+            entries,
+            out_path=out,
+            sample_hz=hz,
+            full=args.full,
+            max_sec=args.max_sec,
+            workers=args.workers,
+        )
+    else:
+        out = args.out or "outputs/kinematic_teacher_dataset.npz"
+        hz = args.hz if args.hz is not None else 20.0
+        generate_dataset(entries, out_path=out, sample_hz=hz, full=args.full)
 
 
 if __name__ == "__main__":

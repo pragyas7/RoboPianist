@@ -247,7 +247,13 @@ def test_benchmark_rigor_flow_and_world_model():
     assert act_plan.shape == (6,) and np.all(np.abs(act_plan) <= 1.0)
 
     # 4. PyTorch Action-Chunking Flow Transformer & TD-MPC2 World Model tests
-    from src.rl.flow_policy import HAS_TORCH, ActionChunkController, ActionChunkFlowTransformer
+    from src.rl.flow_policy import (
+        HAS_TORCH,
+        ActionChunkController,
+        ActionChunkFlowTransformer,
+        MirroredBimanualController,
+        build_anchored_chunks,
+    )
     from src.rl.world_model import TDMPC2Planner, TDMPC2WorldModel
 
     if HAS_TORCH:
@@ -265,6 +271,22 @@ def test_benchmark_rigor_flow_and_world_model():
             a0 = ctrl.act(obs[0])
             a1 = ctrl.act(obs[1])
             assert a0.shape == (10,) and a1.shape == (10,)
+
+            # 4a-ii. Z2 Mirror-Equivariant anchor-consistent chunking, causal-free obs & batched controller
+            from scripts.generate_dataset import OBS_DIM_MIRROR, strip_proprio_mirror_obs
+
+            dummy_mirror = np.zeros((4, OBS_DIM_MIRROR), dtype=np.float32)
+            assert strip_proprio_mirror_obs(dummy_mirror).shape == (4, 109)
+            anc = np.where(pids == 0, 0.70, 0.40).astype(np.float32)
+            sgn = np.where(pids == 0, 1.0, -1.0).astype(np.float32)
+            oc, ac = build_anchored_chunks(obs, act, anc, sgn, stream_id=pids, chunk_size=4, stride=2)
+            assert oc.shape == (64, 32) and ac.shape == (64, 4, 10)
+            # Verify chunk-0 X is expressed relative to anc[0] with mirror sign
+            assert np.allclose(ac[0, :, 0], sgn[0] * (act[:4, 0] - anc[0]), atol=1e-5)
+            mctrl = MirroredBimanualController(ft, exec_steps=2, ode_steps=4, temporal_ensemble=True)
+            rh_w, lh_w = mctrl.act_pair(obs[0], 0.75, obs[64], 0.45)
+            assert rh_w is not None and lh_w is not None and rh_w.shape == (10,) and lh_w.shape == (10,)
+
             ft_path = os.path.join(td, "flow.pt")
             ft.save(ft_path)
             ft_loaded = ActionChunkFlowTransformer.load(ft_path, device="cpu")

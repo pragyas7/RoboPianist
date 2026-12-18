@@ -77,18 +77,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_show.add_argument("--out", default="outputs/showcase.html")
 
     p_ds = sub.add_parser("dataset", help="Generate RP1M-style multi-song trajectories via zero-shot kinematic teacher.")
-    p_ds.add_argument("--max-pieces", type=int, default=16)
+    p_ds.add_argument("--mode", choices=("mirror", "bimanual"), default="mirror")
+    p_ds.add_argument("--max-pieces", type=int, default=22)
     p_ds.add_argument("--all-builtin", action="store_true", help="Include all 22 unique Conservatory + Legacy scores.")
     p_ds.add_argument("--full", action="store_true", help="Record full-length pieces instead of excerpts.")
+    p_ds.add_argument("--max-sec", type=float, default=None, help="Optional per-piece cap in seconds (mirror mode).")
+    p_ds.add_argument("--hz", type=float, default=None, help="Sampling Hz (default 40 mirror, 20 bimanual).")
+    p_ds.add_argument("--workers", type=int, default=1, help="Parallel worker processes (mirror mode).")
     p_ds.add_argument("--extra-dir", default=None, help="Optional directory of extra .mid/.mxl scores (e.g. GiantMIDI).")
-    p_ds.add_argument("--out", default="outputs/kinematic_teacher_dataset.npz")
+    p_ds.add_argument("--out", default=None)
 
     p_flow = sub.add_parser("train-flow", help="Train Action-Chunking Flow Matching Transformer (PyTorch) or NumPy OT-CFM.")
-    p_flow.add_argument("--dataset", default="outputs/kinematic_teacher_dataset.npz")
+    p_flow.add_argument("--dataset", default="outputs/mirror_teacher_dataset.npz")
     p_flow.add_argument("--backend", choices=("torch", "numpy"), default=None)
     p_flow.add_argument("--chunk-size", type=int, default=8)
-    p_flow.add_argument("--exec-steps", type=int, default=2)
-    p_flow.add_argument("--epochs", type=int, default=120)
+    p_flow.add_argument("--chunk-stride", type=int, default=2)
+    p_flow.add_argument("--exec-steps", type=int, default=1)
+    p_flow.add_argument("--ensemble-k", type=float, default=1.2)
+    p_flow.add_argument("--epochs", type=int, default=30)
+    p_flow.add_argument("--dagger-rounds", type=int, default=1)
+    p_flow.add_argument("--dagger-pieces", type=int, default=6)
+    p_flow.add_argument("--dagger-epochs", type=int, default=12)
+    p_flow.add_argument("--dropout", type=float, default=0.0)
+    p_flow.add_argument("--obs-noise", type=float, default=0.02)
+    p_flow.add_argument("--holdout", default=None)
     p_flow.add_argument("--out", default=None)
 
     p_wm = sub.add_parser("bench-wm", help="Benchmark Base vs Model-Free RL vs PyTorch TD-MPC2 World-Model MPC.")
@@ -181,14 +193,32 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "dataset":
-        from scripts.generate_dataset import collect_score_entries, generate_dataset
+        from scripts.generate_dataset import (
+            collect_score_entries,
+            generate_dataset,
+            generate_mirror_dataset,
+        )
 
         entries = collect_score_entries(
             max_pieces=args.max_pieces,
             all_builtin=args.all_builtin,
             extra_dir=args.extra_dir,
         )
-        generate_dataset(entries, out_path=args.out, full=args.full)
+        if args.mode == "mirror":
+            out = args.out or "outputs/mirror_teacher_dataset.npz"
+            hz = args.hz if args.hz is not None else 40.0
+            generate_mirror_dataset(
+                entries,
+                out_path=out,
+                sample_hz=hz,
+                full=args.full,
+                max_sec=args.max_sec,
+                workers=args.workers,
+            )
+        else:
+            out = args.out or "outputs/kinematic_teacher_dataset.npz"
+            hz = args.hz if args.hz is not None else 20.0
+            generate_dataset(entries, out_path=out, sample_hz=hz, full=args.full)
         return 0
 
     if args.command == "train-flow":
@@ -198,11 +228,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             "train_flow_generalist.py",
             "--dataset", args.dataset,
             "--chunk-size", str(args.chunk_size),
+            "--chunk-stride", str(args.chunk_stride),
             "--exec-steps", str(args.exec_steps),
+            "--ensemble-k", str(args.ensemble_k),
             "--epochs", str(args.epochs),
+            "--dagger-rounds", str(args.dagger_rounds),
+            "--dagger-pieces", str(args.dagger_pieces),
+            "--dagger-epochs", str(args.dagger_epochs),
+            "--dropout", str(args.dropout),
+            "--obs-noise", str(args.obs_noise),
         ]
         if args.backend:
             flow_argv.extend(["--backend", args.backend])
+        if args.holdout:
+            flow_argv.extend(["--holdout", args.holdout])
         if args.out:
             flow_argv.extend(["--out", args.out])
         sys.argv = flow_argv
