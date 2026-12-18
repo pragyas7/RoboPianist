@@ -32,6 +32,7 @@ from PIL import Image, ImageDraw
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from src.audio.piano_synth import SR as PIANO_SR, render_piano_audio, write_stereo_wav
+from src.control.dual_arm_ik import DualArmConcertPlayer
 from src.control.player import KEY_DOWN, HandPlayer, estimate_sustain_pedal, load_events
 
 
@@ -178,39 +179,52 @@ def render_plan_video(
     height: int = 540,
     max_seconds: Optional[float] = None,
     window: Optional[Tuple[float, float]] = None,
+    dual_arm: bool = False,
 ) -> Dict[str, str]:
     events, explicit_pedal = _load_or_plan_events(plan_path, window=window)
     if max_seconds is not None:
         events = [e for e in events if float(e.get("onset_sec", e.get("onset", 0.0))) <= max_seconds]
 
-    player = HandPlayer()
     if hands == "both" and not any(int(e.get("staff", 1)) == 2 for e in events):
         hands = "right"
 
+    if dual_arm:
+        da_player = DualArmConcertPlayer()
+        model = da_player.model
+        key_q = da_player._key_q
+        key_box = da_player.ref_player._key_box
+        key_black = da_player.ref_player._key_black
+    else:
+        player = HandPlayer()
+        model = player.model
+        key_q = player._key_q
+        key_box = player._key_box
+        key_black = player._key_black
+
     # Cache key geom ids and base colors so pressed keys glow live in gold/cyan
     key_geoms: Dict[int, Tuple[int, np.ndarray, bool]] = {}
-    for midi, qadr in player._key_q.items():
-        jid = mujoco.mj_name2id(player.model, mujoco.mjtObj.mjOBJ_JOINT, f"k{midi}")
-        body = int(player.model.jnt_bodyid[jid])
-        is_black = player._key_black[midi]
-        for gid in range(player.model.ngeom):
-            if int(player.model.geom_bodyid[gid]) == body:
-                key_geoms[midi] = (gid, player.model.geom_rgba[gid].copy(), is_black)
+    for midi, qadr in key_q.items():
+        jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f"k{midi}")
+        body = int(model.jnt_bodyid[jid])
+        is_black = key_black[midi]
+        for gid in range(model.ngeom):
+            if int(model.geom_bodyid[gid]) == body:
+                key_geoms[midi] = (gid, model.geom_rgba[gid].copy(), is_black)
                 break
 
-    renderer = mujoco.Renderer(player.model, height=height, width=width)
+    renderer = mujoco.Renderer(model, height=height, width=width)
     cam = mujoco.MjvCamera()
-    cam.azimuth = 110.0
-    cam.elevation = -34.0
-    cam.distance = 0.92 if hands == "both" else 0.70
-    cam.lookat[:] = [0.68, -0.10, 0.04]
+    cam.azimuth = 112.0 if dual_arm else 110.0
+    cam.elevation = -28.0 if dual_arm else -34.0
+    cam.distance = 1.45 if dual_arm else (0.92 if hands == "both" else 0.70)
+    cam.lookat[:] = [0.65, -0.30, 0.14] if dual_arm else [0.68, -0.10, 0.04]
 
-    dt = float(player.model.opt.timestep)
+    dt = float(model.opt.timestep)
     stride = max(1, int(round(1.0 / (fps * dt))))
     frames: List[np.ndarray] = []
 
-    rh_tx_q = player.rh._joint_q[player.rh._gantry_map["tx"]]
-    lh_tx_q = player.lh._joint_q[player.lh._gantry_map["tx"]] if player.lh is not None else None
+    rh_tx_q = None if dual_arm else player.rh._joint_q[player.rh._gantry_map["tx"]]
+    lh_tx_q = None if dual_arm else (player.lh._joint_q[player.lh._gantry_map["tx"]] if player.lh is not None else None)
     smooth_look_x = None
     pedal_est = explicit_pedal or estimate_sustain_pedal(events)
     est_dur = max((float(e.get("onset_sec", e.get("onset", 0.0))) for e in events), default=1.0) + 0.5
@@ -238,14 +252,18 @@ def render_plan_video(
             return
 
         # Highlight pressed keys dynamically (gold for RH/high, cyan for LH/low)
-        rh_x = float(data.qpos[rh_tx_q])
-        lh_x = float(data.qpos[lh_tx_q]) if lh_tx_q is not None else rh_x
+        if dual_arm:
+            rh_x = float(data.site_xpos[da_player.arm_ctrl.rh_site_id][0])
+            lh_x = float(data.site_xpos[da_player.arm_ctrl.lh_site_id][0])
+        else:
+            rh_x = float(data.qpos[rh_tx_q])
+            lh_x = float(data.qpos[lh_tx_q]) if lh_tx_q is not None else rh_x
         pressed_states: Dict[int, Tuple[float, bool]] = {}
         for midi, (gid, base_rgba, is_black) in key_geoms.items():
-            depth = float(data.qpos[player._key_q[midi]])
+            depth = float(data.qpos[key_q[midi]])
             alpha = float(np.clip(depth / KEY_DOWN, 0.0, 1.0))
             if alpha > 0.08:
-                kx = player._key_box[midi][0]
+                kx = key_box[midi][0]
                 is_lh_key = hands == "both" and abs(kx - lh_x) < abs(kx - rh_x)
                 pressed_states[midi] = (alpha, is_lh_key)
                 tint = (
@@ -270,12 +288,15 @@ def render_plan_video(
         ped_down = any(d <= t <= u for d, u in pedal_est)
         frames.append(_draw_hud(raw_frame, t, est_dur, pressed_states, ped_down, upcoming_notes=roll_notes))
 
-    result = player.play(events, viewer=False, hands=hands, on_step=_on_step)
+    if dual_arm:
+        result = da_player.play(events, hands=hands, on_step=_on_step).play
+    else:
+        result = player.play(events, viewer=False, hands=hands, on_step=_on_step)
     renderer.close()
 
     # Restore original key colors
     for gid, base_rgba, _ in key_geoms.values():
-        player.model.geom_rgba[gid] = base_rgba
+        model.geom_rgba[gid] = base_rgba
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     stem, ext = os.path.splitext(out_path)
@@ -362,6 +383,7 @@ def main() -> None:
     parser.add_argument("--height", type=int, default=540)
     parser.add_argument("--max-seconds", type=float, default=None, help="Optional clip length cap (s)")
     parser.add_argument("--window", nargs=2, type=float, default=None, help="Optional excerpt [start, end] sec")
+    parser.add_argument("--dual-arm", action="store_true", help="Render on true 62-DOF dual 7-DOF arms + Shadow Hands scene.")
     args = parser.parse_args()
     render_plan_video(
         args.plan,
@@ -372,6 +394,7 @@ def main() -> None:
         height=args.height,
         max_seconds=args.max_seconds,
         window=tuple(args.window) if args.window else None,
+        dual_arm=args.dual_arm,
     )
 
 

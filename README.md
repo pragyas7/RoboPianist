@@ -14,7 +14,7 @@ Bimanual Shadow Hands (left + right) on independent 6-DOF gantries play MusicXML
    - Cached Viterbi DP solver for right and left hands grounded in exact Shadow Hand kinematics and polyphonic `held_pitches` voice-leading (**97.3%** exact note agreement on the pedagogy benchmark, 100% biomechanical legality).
 3. **Modular MuJoCo Physics & Bimanual Control (`src/control/`, `assets/scene_shadow.xml`, `assets/scene_shadow_hinged.xml`, `assets/scene_dual_arm.xml`)**:
    - Clean 5-module control architecture: `src/control/ik.py` (damped-least-squares finger IK & retract poses), `src/control/gantry_planner.py` (Gauss-Seidel lookahead smoothing, polyphonic frame-locking & pedaling), `src/control/finger_fsm.py` (1 kHz per-finger strike/hold/release FSM, curled-knuckle flips & online Layer B lead adaptation), `src/control/safety_shield.py` (bimanual crossing hover & 1 kHz OSQP Layer A separation shield), and `src/control/player.py` (top-level orchestrator).
-   - Full Earth gravity (`0 0 -9.81 m/s²`) with active RNE `qfrc_bias` gravity-compensation feedforward, 10 fingertip MuJoCo `<touch>` tactile sensors, double-escapement key re-triggering, and counterweighted key spring preloads—validated on prismatic keys (`scene_shadow.xml`), back-pivoted hinged piano levers (`scene_shadow_hinged.xml`, **204/204 = 100.0%** on Bach Minuet), and a **true 62-DOF dual-arm hardware scene** (`assets/scene_dual_arm.xml`: 2× 7-DOF KUKA-class arms + 2× articulated 24-DOF Shadow Hands, 54 actuators, 10 touch sensors, physical same-hand inter-finger collision capsules, **2.40 mm** RMS whole-body OSQP IK tracking via `src/control/dual_arm_ik.py`).
+   - Full Earth gravity (`0 0 -9.81 m/s²`) with active RNE `qfrc_bias` gravity-compensation feedforward, 10 fingertip MuJoCo `<touch>` tactile sensors, double-escapement key re-triggering, and counterweighted key spring preloads—validated on prismatic keys (`scene_shadow.xml`), back-pivoted hinged piano levers (`scene_shadow_hinged.xml`, **204/204 = 100.0%** on Bach Minuet), and a **true 62-DOF dual-arm hardware scene** (`assets/scene_dual_arm.xml`: 2× 7-DOF KUKA-class arms + 2× articulated 24-DOF Shadow Hands, 54 actuators, 10 touch sensors, physical RH↔LH palm boxes & same-hand inter-finger collision capsules) playing full concert pieces end-to-end via `DualArmConcertPlayer` (`src/control/dual_arm_ik.py`, 12-D SE(3) whole-body OSQP IK with wrist & elbow separation constraints: **781/785 = 99.49%**, **0.872** mean 20 Hz F1, **0.946** mean ±50ms Onset F1, **0** palm collisions, **0** joint limit violations).
    - Exact X-mirrored left & right Shadow Hands (`0.0001mm` symmetry) with physical RH↔LH palm collision boxes, bimanual crossing hover clearance, and a live 1 kHz OSQP Layer A separation shield (`src/control/servo.py`).
    - Decoupled continuous gantry transport, parallel in-place curled-knuckle white↔black regime switching at `TZ_PRESS = 85mm`, dynamic virtuoso `THJ5` fast-octave tracking, online Layer B adaptive strike-lead, velocity-modulated strikes, and physical key-velocity measurement.
 4. **Concert-Grand SoundFont Audio & Synthesia HUD Video (`src/audio/piano_synth.py`, `scripts/render_video.py`)**:
@@ -42,9 +42,13 @@ PYTHONPATH=. python -m src.cli confirm data/processed/burgmuller.json --hands bo
 # 3. Render offscreen 3D demo video (.mp4 with synced audio or .webp) with live 88-key HUD:
 PYTHONPATH=. python -m src.cli render \
   data/processed/bach_plan.json --hands both --out outputs/bach_bimanual_demo.mp4
+#    Or render on the full 62-DOF dual 7-DOF KUKA arm + Shadow Hand robot:
+PYTHONPATH=. python -m src.cli render \
+  data/processed/bach_plan.json --hands both --dual-arm --out outputs/concert_dual_arm_bach.mp4
 
-# 4. Run the 16-piece Conservatory + Official RoboPianist 20 Hz F1 benchmark ladder:
+# 4. Run the 16-piece Conservatory + Official RoboPianist 20 Hz F1 benchmark (or 62-DOF dual-arm suite):
 PYTHONPATH=. python -m src.cli bench --suite conservatory --tier all --json-out outputs/conservatory_bench.json
+PYTHONPATH=. python -m src.cli dual-arm --json-out outputs/dual_arm_bench.json
 
 # 5. Run quantitative fingering evaluation (built-in suite + optional --pig-dir):
 PYTHONPATH=. python -m src.cli eval
@@ -116,6 +120,21 @@ Un-windowed, end-to-end MuJoCo executions of entire multi-minute virtuoso concer
 | Tchaikovsky/Pletnev Pas de Deux (3-staff) | 3,649/3,854 | **94.7%** | 0.663 | 0.877 | 0 | 1 | 7ms |
 
 **Full-length total across 4 concert marathons:** **15,747 / 16,203 notes (97.19%)**, **0.701** mean 20 Hz F1, **0.891** mean ±50ms F1, **0 omitted**, **2 strays total** across 16,203 concert notes.
+
+### True 62-DOF Dual 7-DOF Arm + Articulated Shadow Hand Concert Benchmark (`python -m src.cli dual-arm`)
+
+End-to-end physical piano execution on `assets/scene_dual_arm.xml` (2× 7-DOF KUKA-class arms + 2× 24-DOF Shadow Hands + 88 keys = 150 total DOFs, `-9.81 m/s²` gravity with 62-DOF RNE gravity comp, 12-D SE(3) whole-body OSQP IK enforcing joint/velocity limits plus inter-wrist & inter-elbow clearance, and live RH↔LH palm + same-hand inter-finger collision monitoring):
+
+| Piece (62-DOF Dual-Arm Robot) | Matched | Hit % | 20 Hz F1 | ±50ms F1 | Strays | Wrist RMS (R/L) | Ori RMS (R/L) | Min Sep (W/E) | Palm Col / Lim Viol |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **RoboPianist Official: Twinkle (Rousseau)** | 32/32 | **100.0%** | **0.914** | **1.000** | 0 | 4.8 / 3.4 mm | 0.21° / 0.15° | 194 / 211 mm | 0 / 0 |
+| **RoboPianist Official: Nocturne Op. 9/2** | 66/67 | 98.5% | **0.833** | 0.851 | 0 | 10.9 / 20.9 mm | 0.39° / 1.08° | 90 / 164 mm | 0 / 0 |
+| **Bach Minuet in G (BWV Anh. 114, full)** | 204/204 | **100.0%** | **0.946** | **0.998** | 0 | 4.2 / 3.2 mm | 0.10° / 0.08° | 127 / 194 mm | 0 / 0 |
+| Bach WTC I Prelude No. 1 (BWV 846) | 161/161 | **100.0%** | **0.888** | **0.963** | 1 | 5.7 / 2.1 mm | 0.13° / 0.07° | 147 / 198 mm | 0 / 0 |
+| Mozart Sonata in C (K. 545, mvt 1) | 145/145 | **100.0%** | **0.881** | **0.993** | 0 | 8.2 / 4.6 mm | 0.27° / 0.11° | 124 / 221 mm | 0 / 0 |
+| Beethoven Für Elise (WoO 59) | 173/176 | 98.3% | **0.769** | 0.870 | 0 | 6.9 / 13.8 mm | 0.24° / 0.54° | 62 / 221 mm | 0 / 0 |
+
+**6-Piece 62-DOF Dual-Arm Total:** **781 / 785 notes (99.49%)**, **0.872** mean official 20 Hz Frame F1, **0.946** mean ±50ms Onset F1, **1 stray** (5/6 pieces spotless), **0 RH↔LH palm collisions**, **0 joint limit violations** (`47.1s` total wall time). Render a synced Salamander Grand concert video with `python -m src.cli render data/processed/bach_plan.json --hands both --dual-arm --out outputs/concert_dual_arm_bach.mp4`.
 
 ### Zero-Shot Neural Generalist: Z₂ Mirror-Equivariant Flow Matching Transformer (`python -m src.cli train-flow`)
 

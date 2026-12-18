@@ -2,11 +2,14 @@
   <!-- True 62-DOF Hardware-Plausible Piano Robot: Dual 7-DOF Articulated Arms (14 DOF) + Dual 24-DOF Shadow Hands (48 DOF) + 88-Key Piano + Same-Hand Inter-Finger Collisions -->
   <compiler angle="radian" meshdir="../third_party/mujoco_menagerie/shadow_hand/assets" autolimits="true" />
   <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast" />
+  <visual>
+    <global offwidth="1280" offheight="720" />
+  </visual>
   <include file="piano.xml" />
   <default>
     <default class="robot_arm">
-      <joint type="hinge" damping="1.8" armature="0.05" stiffness="0" />
-      <position kp="3200" kv="95" forcerange="-350 350" />
+      <joint type="hinge" damping="2.5" armature="0.05" stiffness="0" />
+      <position kp="16000" kv="280" forcerange="-1500 1500" />
     </default>
     <default class="right_hand">
       <mesh scale="0.001 0.001 0.001" />
@@ -162,7 +165,7 @@
   <worldbody>
     <light pos="0.65 -0.8 1.6" dir="0 0.3 -1" diffuse="0.9 0.9 0.9" />
     <geom name="floor" type="plane" pos="0.65 -0.3 -0.45" size="2.5 2.5 0.05" rgba="0.10 0.13 0.18 1" />
-    <body name="rh_arm_base" pos="0.92 -0.62 0.02" childclass="robot_arm">
+    <body name="rh_arm_base" pos="0.92 -0.72 0.02" childclass="robot_arm">
       <geom type="cylinder" size="0.06 0.04" material="arm_joint" contype="0" conaffinity="0" />
       <body name="rh_link1" pos="0 0 0.06">
         <joint name="rh_j1" axis="0 0 1" range="-2.9 2.9" />
@@ -175,6 +178,7 @@
             <geom type="sphere" size="0.040" material="arm_joint" contype="0" conaffinity="0" />
             <body name="rh_link4" pos="0 0 0.04">
               <joint name="rh_j4" axis="1 0 0" range="-2.6 2.6" />
+              <site name="rh_elbow_site" pos="0 0 0" size="0.012" rgba="1 0.8 0.2 0.4" group="4" />
               <geom type="capsule" fromto="0 0 0 0 0.36 0" size="0.030" material="arm_metal" contype="0" conaffinity="0" />
               <body name="rh_link5" pos="0 0.36 0">
                 <joint name="rh_j5" axis="0 1 0" range="-2.9 2.9" />
@@ -374,7 +378,7 @@
         </body>
       </body>
     </body>
-    <body name="lh_arm_base" pos="0.38 -0.62 0.02" childclass="robot_arm">
+    <body name="lh_arm_base" pos="0.38 -0.72 0.02" childclass="robot_arm">
       <geom type="cylinder" size="0.06 0.04" material="arm_joint" contype="0" conaffinity="0" />
       <body name="lh_link1" pos="0 0 0.06">
         <joint name="lh_j1" axis="0 0 1" range="-2.9 2.9" />
@@ -387,6 +391,7 @@
             <geom type="sphere" size="0.040" material="arm_joint" contype="0" conaffinity="0" />
             <body name="lh_link4" pos="0 0 0.04">
               <joint name="lh_j4" axis="1 0 0" range="-2.6 2.6" />
+              <site name="lh_elbow_site" pos="0 0 0" size="0.012" rgba="0.2 0.8 1 0.4" group="4" />
               <geom type="capsule" fromto="0 0 0 0 0.36 0" size="0.030" material="arm_metal" contype="0" conaffinity="0" />
               <body name="lh_link5" pos="0 0.36 0">
                 <joint name="lh_j5" axis="0 1 0" range="-2.9 2.9" />

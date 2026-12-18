@@ -198,6 +198,36 @@ def test_advanced_tracks_rl_midi_hinged_dualarm():
     assert tr.rh_rms_mm < 15.0 and tr.lh_rms_mm < 15.0, tr
     assert tr.min_ee_separation_mm > 80.0
 
+    # 5. End-to-end concert execution on the true 62-DOF Dual-Arm + Shadow Hand robot
+    from src.control.dual_arm_ik import DualArmConcertPlayer
+    from src.eval.metrics import compute_robopianist_f1
+
+    da_events = [
+        {"onset_sec": 0.35, "staff": 2, "pitches": [48], "fingering": [5],
+         "notes": [{"pitch_midi": 48, "duration_sec": 0.35}]},
+        {"onset_sec": 0.35, "staff": 1, "pitches": [72], "fingering": [2],
+         "notes": [{"pitch_midi": 72, "duration_sec": 0.35}]},
+        {"onset_sec": 0.80, "staff": 2, "pitches": [50, 55], "fingering": [4, 1],
+         "notes": [{"pitch_midi": 50, "duration_sec": 0.35}, {"pitch_midi": 55, "duration_sec": 0.35}]},
+        {"onset_sec": 0.80, "staff": 1, "pitches": [74, 79], "fingering": [3, 5],
+         "notes": [{"pitch_midi": 74, "duration_sec": 0.35}, {"pitch_midi": 79, "duration_sec": 0.35}]},
+    ]
+    da_res = DualArmConcertPlayer().play(da_events, hands="both")
+    da_planned, _ = _planned_notes(da_events, hands="both")
+    da_matched, da_missed, _ = _match(da_planned, da_res.play.strikes)
+    assert len(da_matched) == 6 and not da_missed and not da_res.play.strays, (da_matched, da_missed, da_res.play.strays)
+    assert da_res.joint_limit_violations == 0 and da_res.play.hand_collisions == 0
+    assert da_res.rh_ori_rms_deg < 1.5 and da_res.lh_ori_rms_deg < 1.5, da_res
+    assert max(da_res.play.tactile_peak_n.values()) > 0.0
+    da_f1 = compute_robopianist_f1(
+        [(n.pitch, n.onset, n.release) for n in da_planned],
+        da_res.play.key_roll_20hz,
+        da_res.play.strikes,
+        fps=20.0,
+        onset_tol=0.050,
+    )
+    assert da_f1.frame_f1 >= 0.70 and da_f1.onset_f1 == 1.0, da_f1
+
 
 def test_benchmark_rigor_flow_and_world_model():
     from src.control.player import HandPlayer

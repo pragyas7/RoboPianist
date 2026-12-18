@@ -45,13 +45,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_conf.add_argument("--hands", choices=("right", "left", "both"), default="both")
 
     p_ren = sub.add_parser("render", help="Render offscreen 3D Shadow Hand video with HUD + stereo WAV.")
-    p_ren.add_argument("plan", help="Input plan JSON path")
+    p_ren.add_argument("plan", help="Input plan JSON, MusicXML, or MIDI path")
     p_ren.add_argument("--out", required=True, help="Output video path (.mp4 or .webp)")
     p_ren.add_argument("--hands", choices=("right", "left", "both"), default="both")
     p_ren.add_argument("--fps", type=int, default=30)
     p_ren.add_argument("--width", type=int, default=960)
     p_ren.add_argument("--height", type=int, default=540)
     p_ren.add_argument("--max-seconds", type=float, default=None)
+    p_ren.add_argument("--dual-arm", action="store_true", help="Render on true 62-DOF dual 7-DOF arms + Shadow Hands.")
+
+    p_da = sub.add_parser("dual-arm", help="Benchmark full concert pieces on the true 62-DOF dual-arm robot.")
+    p_da.add_argument("--json-out", default="outputs/dual_arm_bench.json")
 
     p_bench = sub.add_parser("bench", help="Run the progressive RoboPianist benchmark ladder with 20Hz F1.")
     p_bench.add_argument("--suite", choices=("conservatory", "legacy"), default="conservatory")
@@ -150,7 +154,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             width=args.width,
             height=args.height,
             max_seconds=args.max_seconds,
+            dual_arm=args.dual_arm,
         )
+        return 0
+
+    if args.command == "dual-arm":
+        from scripts.bench_dual_arm import run_dual_arm_benchmark
+
+        run_dual_arm_benchmark(json_out=args.json_out)
         return 0
 
     if args.command == "bench":
