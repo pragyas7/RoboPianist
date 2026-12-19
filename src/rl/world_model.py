@@ -4,11 +4,14 @@ Provides two tiers of latent world-model MPC over `BimanualPianoResidualEnv`:
 
 1. `TDMPC2WorldModel` & `TDMPC2Planner` (PyTorch, MPS/CUDA/CPU — Hansen et al., ICLR 2024):
    - SimNorm Latent Encoder: `z_t = h_theta(o_t)` (LayerNorm + Mish + Simplicial Norm)
-   - Residual Latent Dynamics: `z_{t+1} = d_theta(z_t, a_t)` (multi-step consistency loss)
-   - Two-Hot SymLog Distributional Reward Head `R_theta(z_t, a_t)` (51 bins)
-   - Distributional Q-Value Ensemble `Q_1..Q_E(z_t, a_t)` (`E = 5`) + Polyak EMA target
-   - 10-D Fingertip Tactile Force Prediction Head `F_theta(z_t, a_t)` (contact-aware latent)
-   - Gaussian Prior Policy `pi_theta(z_t)` + Multi-Iteration MPPI Planner with terminal Q bootstrapping
+   - Online Tactile/Proprioceptive System-ID Context Encoder: `c = g_theta({o', a, r, tactile})`
+     with auxiliary 5-D physics system-ID head `(stiff, gain, rh_drift, lh_drift, damp)` and
+     Test-Time Latent Context Adaptation (TTCA)
+   - Context-Conditioned Residual Latent Dynamics: `z_{t+1} = d_theta(z_t, a_t, c)`
+   - Two-Hot SymLog Distributional Reward Head `R_theta(z_t, a_t, c)` (51 bins)
+   - Distributional Q-Value Ensemble `Q_1..Q_E(z_t, a_t, c)` (`E = 5`) + Polyak EMA target
+   - 10-D Fingertip Tactile Force Prediction Head `F_theta(z_t, a_t, c)` (contact-aware latent)
+   - Context-Conditioned Gaussian Prior Policy `pi_theta(z_t, c)` + Multi-Iteration MPPI Planner
    - Multi-piece domain-randomized training + `.pt` checkpoint save/load.
 2. `ResidualLatentWorldModel` & `LatentMPPIPlanner` (pure NumPy fallback):
    - Compact zero-dependency latent dynamics + reward predictor with analytical backprop.
@@ -277,7 +280,7 @@ if HAS_TORCH:
         return nn.Sequential(*layers)
 
     class _TDMPC2Net(nn.Module):
-        """Core PyTorch TD-MPC2 network: encoder, dynamics, distributional R/Q, tactile & policy."""
+        """Core PyTorch TD-MPC2 network with online tactile/proprioceptive System-ID context."""
 
         def __init__(
             self,
@@ -286,6 +289,8 @@ if HAS_TORCH:
             latent_dim: int = 128,
             hidden_dim: int = 256,
             tactile_dim: int = 10,
+            context_dim: int = 16,
+            phys_dim: int = 5,
             num_q: int = 5,
             num_bins: int = 51,
             vmin: float = -10.0,
@@ -299,6 +304,8 @@ if HAS_TORCH:
             self.latent_dim = int(latent_dim)
             self.hidden_dim = int(hidden_dim)
             self.tactile_dim = int(tactile_dim)
+            self.context_dim = int(context_dim)
+            self.phys_dim = int(phys_dim)
             self.num_q = int(num_q)
             self.num_bins = int(num_bins)
             self.vmin = float(vmin)
@@ -309,19 +316,46 @@ if HAS_TORCH:
             )
 
             self.encoder = _mlp(obs_dim, hidden_dim, latent_dim, simnorm_dim=simnorm_dim)
-            self.dynamics = _mlp(
-                latent_dim + act_dim, hidden_dim, latent_dim, simnorm_dim=simnorm_dim
+
+            # Permutation-invariant, PIECE-INVARIANT online physics context encoder over
+            # trailing tactile/lag/contact-error channels (last 24-D of obs) + act + symlog(r) + tactile
+            self.ctx_obs_dim = min(24, int(obs_dim))
+            ctx_in = self.ctx_obs_dim + act_dim + 1 + tactile_dim
+            self.ctx_step_enc = nn.Sequential(
+                nn.Linear(ctx_in, 128),
+                nn.LayerNorm(128),
+                nn.Mish(),
+                nn.Linear(128, 64),
+                nn.LayerNorm(64),
+                nn.Mish(),
             )
+            self.ctx_proj = nn.Sequential(
+                nn.Linear(128, 64),
+                nn.LayerNorm(64),
+                nn.Mish(),
+                nn.Linear(64, context_dim),
+                nn.Tanh(),
+            )
+            # Auxiliary System-ID physics parameter decoder: [stiff-1, gain-1, rh_drift_cm, lh_drift_cm, damp-1]
+            self.sysid_head = nn.Sequential(
+                nn.Linear(context_dim, 64),
+                nn.LayerNorm(64),
+                nn.Mish(),
+                nn.Linear(64, phys_dim),
+            )
+
+            zac_dim = latent_dim + act_dim + context_dim
+            self.dynamics = _mlp(zac_dim, hidden_dim, latent_dim, simnorm_dim=simnorm_dim)
             # Two-Hot SymLog distributional reward head
-            self.reward_head = _mlp(latent_dim + act_dim, hidden_dim, num_bins)
+            self.reward_head = _mlp(zac_dim, hidden_dim, num_bins)
             # Tactile force prediction head (10 fingertip contact sensors)
-            self.tactile_head = _mlp(latent_dim + act_dim, hidden_dim // 2, tactile_dim)
+            self.tactile_head = _mlp(zac_dim, hidden_dim // 2, tactile_dim)
             # Distributional Q-value ensemble (E = num_q heads)
             self.q_heads = nn.ModuleList(
-                [_mlp(latent_dim + act_dim, hidden_dim, num_bins) for _ in range(num_q)]
+                [_mlp(zac_dim, hidden_dim, num_bins) for _ in range(num_q)]
             )
-            # Prior policy head pi(z) -> (mean, log_std)
-            self.policy_head = _mlp(latent_dim, hidden_dim, 2 * act_dim)
+            # Context-conditioned prior policy head pi(z, c) -> (mean, log_std)
+            self.policy_head = _mlp(latent_dim + context_dim, hidden_dim, 2 * act_dim)
 
             # Zero-init final reward/Q linear layers for calm initial value estimates
             nn.init.zeros_(self.reward_head[-1].weight)
@@ -330,11 +364,49 @@ if HAS_TORCH:
                 nn.init.zeros_(qh[-1].weight)
                 nn.init.zeros_(qh[-1].bias)
 
+        def _ensure_ctx(self, z: torch.Tensor, ctx: Optional[torch.Tensor]) -> torch.Tensor:
+            if ctx is None:
+                return torch.zeros(*z.shape[:-1], self.context_dim, device=z.device, dtype=z.dtype)
+            if ctx.ndim == 1:
+                return ctx.view(*([1] * (z.ndim - 1)), self.context_dim).expand(*z.shape[:-1], self.context_dim)
+            if ctx.shape[0] == 1 and z.shape[0] > 1:
+                return ctx.expand(z.shape[0], self.context_dim)
+            return ctx
+
         def encode(self, obs: torch.Tensor) -> torch.Tensor:
             return self.encoder(obs)
 
-        def next_latent(self, z: torch.Tensor, act: torch.Tensor) -> torch.Tensor:
-            return self.dynamics(torch.cat([z, act], dim=-1))
+        def encode_context(
+            self,
+            next_obs: torch.Tensor,
+            act: torch.Tensor,
+            reward: torch.Tensor,
+            tactile: torch.Tensor,
+        ) -> torch.Tensor:
+            """Encode a window of transitions `(B, K, ...)` or `(K, ...)` into latent physics context `c`."""
+            squeeze = next_obs.ndim == 2
+            if squeeze:
+                next_obs = next_obs.unsqueeze(0)
+                act = act.unsqueeze(0)
+                reward = reward.unsqueeze(0)
+                tactile = tactile.unsqueeze(0)
+            r_feat = symlog(reward).unsqueeze(-1)
+            phys_obs = next_obs[..., -self.ctx_obs_dim :]
+            x = torch.cat([phys_obs, act, r_feat, tactile], dim=-1)
+            h = self.ctx_step_enc(x)  # (B, K, 64)
+            h_mean = h.mean(dim=1)
+            h_max = h.max(dim=1).values
+            c = self.ctx_proj(torch.cat([h_mean, h_max], dim=-1))
+            return c.squeeze(0) if squeeze else c
+
+        def predict_sysid(self, ctx: torch.Tensor) -> torch.Tensor:
+            return self.sysid_head(ctx)
+
+        def next_latent(
+            self, z: torch.Tensor, act: torch.Tensor, ctx: Optional[torch.Tensor] = None
+        ) -> torch.Tensor:
+            c = self._ensure_ctx(z, ctx)
+            return self.dynamics(torch.cat([z, act, c], dim=-1))
 
         def two_hot(self, scalar: torch.Tensor) -> torch.Tensor:
             """Encode continuous scalar targets into two-hot SymLog distributions."""
@@ -354,21 +426,38 @@ if HAS_TORCH:
             val = torch.sum(probs * self.bins, dim=-1)
             return symexp(val)
 
-        def reward_logits(self, z: torch.Tensor, act: torch.Tensor) -> torch.Tensor:
-            return self.reward_head(torch.cat([z, act], dim=-1))
+        def reward_logits(
+            self, z: torch.Tensor, act: torch.Tensor, ctx: Optional[torch.Tensor] = None
+        ) -> torch.Tensor:
+            c = self._ensure_ctx(z, ctx)
+            return self.reward_head(torch.cat([z, act, c], dim=-1))
 
-        def predict_reward(self, z: torch.Tensor, act: torch.Tensor) -> torch.Tensor:
-            return self.two_hot_inv(self.reward_logits(z, act))
+        def predict_reward(
+            self, z: torch.Tensor, act: torch.Tensor, ctx: Optional[torch.Tensor] = None
+        ) -> torch.Tensor:
+            return self.two_hot_inv(self.reward_logits(z, act, ctx))
 
-        def predict_tactile(self, z: torch.Tensor, act: torch.Tensor) -> torch.Tensor:
-            return F.softplus(self.tactile_head(torch.cat([z, act], dim=-1)))
+        def predict_tactile(
+            self, z: torch.Tensor, act: torch.Tensor, ctx: Optional[torch.Tensor] = None
+        ) -> torch.Tensor:
+            c = self._ensure_ctx(z, ctx)
+            return F.softplus(self.tactile_head(torch.cat([z, act, c], dim=-1)))
 
-        def q_logits(self, z: torch.Tensor, act: torch.Tensor) -> torch.Tensor:
-            za = torch.cat([z, act], dim=-1)
-            return torch.stack([qh(za) for qh in self.q_heads], dim=0)  # (E, B, num_bins)
+        def q_logits(
+            self, z: torch.Tensor, act: torch.Tensor, ctx: Optional[torch.Tensor] = None
+        ) -> torch.Tensor:
+            c = self._ensure_ctx(z, ctx)
+            zac = torch.cat([z, act, c], dim=-1)
+            return torch.stack([qh(zac) for qh in self.q_heads], dim=0)  # (E, B, num_bins)
 
-        def q_values(self, z: torch.Tensor, act: torch.Tensor, reduce: str = "min2") -> torch.Tensor:
-            logits = self.q_logits(z, act)
+        def q_values(
+            self,
+            z: torch.Tensor,
+            act: torch.Tensor,
+            reduce: str = "min2",
+            ctx: Optional[torch.Tensor] = None,
+        ) -> torch.Tensor:
+            logits = self.q_logits(z, act, ctx)
             qs = self.two_hot_inv(logits)  # (E, B)
             if reduce == "all":
                 return qs
@@ -385,9 +474,13 @@ if HAS_TORCH:
             return qs[0]
 
         def pi(
-            self, z: torch.Tensor, deterministic: bool = False
+            self,
+            z: torch.Tensor,
+            deterministic: bool = False,
+            ctx: Optional[torch.Tensor] = None,
         ) -> Tuple[torch.Tensor, torch.Tensor]:
-            out = self.policy_head(z)
+            c = self._ensure_ctx(z, ctx)
+            out = self.policy_head(torch.cat([z, c], dim=-1))
             mu, log_std = out.chunk(2, dim=-1)
             log_std = torch.clamp(log_std, -4.0, 0.5)
             std = torch.exp(log_std)
@@ -415,11 +508,13 @@ class TDMPC2WorldModel:
 
     def __init__(
         self,
-        obs_dim: int = 110,
+        obs_dim: int = 134,
         act_dim: int = 16,
         latent_dim: int = 128,
         hidden_dim: int = 256,
         tactile_dim: int = 10,
+        context_dim: int = 16,
+        phys_dim: int = 5,
         num_q: int = 5,
         num_bins: int = 51,
         gamma: float = 0.95,
@@ -434,6 +529,8 @@ class TDMPC2WorldModel:
         self.latent_dim = int(latent_dim)
         self.hidden_dim = int(hidden_dim)
         self.tactile_dim = int(tactile_dim)
+        self.context_dim = int(context_dim)
+        self.phys_dim = int(phys_dim)
         self.num_q = int(num_q)
         self.num_bins = int(num_bins)
         self.gamma = float(gamma)
@@ -445,6 +542,8 @@ class TDMPC2WorldModel:
             latent_dim=self.latent_dim,
             hidden_dim=self.hidden_dim,
             tactile_dim=self.tactile_dim,
+            context_dim=self.context_dim,
+            phys_dim=self.phys_dim,
             num_q=self.num_q,
             num_bins=self.num_bins,
         ).to(self.device)
@@ -457,6 +556,9 @@ class TDMPC2WorldModel:
 
         wm_params = (
             list(self.net.encoder.parameters())
+            + list(self.net.ctx_step_enc.parameters())
+            + list(self.net.ctx_proj.parameters())
+            + list(self.net.sysid_head.parameters())
             + list(self.net.dynamics.parameters())
             + list(self.net.reward_head.parameters())
             + list(self.net.tactile_head.parameters())
@@ -486,21 +588,130 @@ class TDMPC2WorldModel:
 
     @torch.no_grad()
     def predict_next(
-        self, z: np.ndarray, act: np.ndarray
+        self, z: np.ndarray, act: np.ndarray, context: Optional[np.ndarray] = None
     ) -> Tuple[np.ndarray, np.ndarray]:
         self.net.eval()
         zt = torch.from_numpy(np.asarray(z, dtype=np.float32)).to(self.device)
         at = torch.from_numpy(np.asarray(act, dtype=np.float32)).to(self.device)
-        z_next = self.net.next_latent(zt, at)
-        r_pred = self.net.predict_reward(zt, at)
+        ct = (
+            torch.from_numpy(np.asarray(context, dtype=np.float32)).to(self.device)
+            if context is not None
+            else None
+        )
+        z_next = self.net.next_latent(zt, at, ct)
+        r_pred = self.net.predict_reward(zt, at, ct)
         return z_next.cpu().numpy(), r_pred.cpu().numpy()
 
     @torch.no_grad()
-    def predict_tactile(self, obs: np.ndarray, act: np.ndarray) -> np.ndarray:
+    def predict_tactile(
+        self, obs: np.ndarray, act: np.ndarray, context: Optional[np.ndarray] = None
+    ) -> np.ndarray:
         self.net.eval()
         z = self.net.encode(self._norm_obs(obs))
         at = torch.from_numpy(np.asarray(act, dtype=np.float32)).to(self.device)
-        return self.net.predict_tactile(z, at).cpu().numpy()
+        ct = (
+            torch.from_numpy(np.asarray(context, dtype=np.float32)).to(self.device)
+            if context is not None
+            else None
+        )
+        return self.net.predict_tactile(z, at, ct).cpu().numpy()
+
+    @torch.no_grad()
+    def infer_context(
+        self,
+        next_obs: np.ndarray,
+        act: np.ndarray,
+        reward: np.ndarray,
+        tactile: np.ndarray,
+    ) -> np.ndarray:
+        """Infer latent physics/system-ID context `c` from online tactile & proprioceptive transitions."""
+        if len(next_obs) == 0:
+            return np.zeros(self.context_dim, dtype=np.float32)
+        self.net.eval()
+        no_t = self._norm_obs(next_obs)
+        a_t = torch.from_numpy(np.asarray(act, dtype=np.float32)).to(self.device)
+        r_t = torch.from_numpy(np.asarray(reward, dtype=np.float32).reshape(-1)).to(self.device)
+        tac_t = torch.from_numpy(np.asarray(tactile, dtype=np.float32)).to(self.device)
+        c = self.net.encode_context(no_t, a_t, r_t, tac_t)
+        return c.cpu().numpy().astype(np.float32)
+
+    @torch.no_grad()
+    def predict_physics(self, context: np.ndarray) -> Dict[str, float]:
+        """Decode latent context `c` into interpretable physical mismatch estimates."""
+        self.net.eval()
+        ct = torch.from_numpy(np.asarray(context, dtype=np.float32).reshape(1, -1)).to(self.device)
+        p = self.net.predict_sysid(ct).squeeze(0).cpu().numpy()
+        return {
+            "key_stiff_scale": float(1.0 + p[0]),
+            "act_gain_scale": float(1.0 + p[1]),
+            "rh_drift_mm": float(p[2] * 10.0),
+            "lh_drift_mm": float(p[3] * 10.0),
+            "key_damp_scale": float(1.0 + p[4]),
+        }
+
+    def adapt_context(
+        self,
+        obs: np.ndarray,
+        act: np.ndarray,
+        next_obs: np.ndarray,
+        reward: np.ndarray,
+        tactile: np.ndarray,
+        init_context: Optional[np.ndarray] = None,
+        steps: int = 25,
+        lr: float = 0.05,
+    ) -> np.ndarray:
+        """Test-Time Latent Context Adaptation (TTCA): refine `c` on real target transitions."""
+        if len(obs) == 0:
+            return np.zeros(self.context_dim, dtype=np.float32)
+        if init_context is None:
+            init_context = self.infer_context(next_obs, act, reward, tactile)
+        self.net.eval()
+        obs_t = self._norm_obs(obs)
+        next_t = self._norm_obs(next_obs)
+        act_t = torch.from_numpy(np.asarray(act, dtype=np.float32)).to(self.device)
+        rew_t = torch.from_numpy(np.asarray(reward, dtype=np.float32).reshape(-1)).to(self.device)
+        tac_t = torch.from_numpy(np.asarray(tactile, dtype=np.float32)).to(self.device)
+        with torch.no_grad():
+            z = self.net.encode(obs_t)
+            z_next_tgt = self.net.encode(next_t)
+            r_two_hot = self.net.two_hot(rew_t)
+        c_raw = torch.atanh(
+            torch.clamp(
+                torch.from_numpy(np.asarray(init_context, dtype=np.float32)).to(self.device),
+                -0.98,
+                0.98,
+            )
+        ).detach().clone().requires_grad_(True)
+        opt = torch.optim.Adam([c_raw], lr=lr)
+        for _ in range(max(1, int(steps))):
+            c = torch.tanh(c_raw)
+            z_pred = self.net.next_latent(z, act_t, c)
+            r_logits = self.net.reward_logits(z, act_t, c)
+            tac_pred = self.net.predict_tactile(z, act_t, c)
+            loss = (
+                10.0 * F.mse_loss(z_pred, z_next_tgt)
+                + 1.0 * (-(r_two_hot * F.log_softmax(r_logits, dim=-1)).sum(dim=-1).mean())
+                + 2.0 * F.smooth_l1_loss(tac_pred, tac_t)
+            )
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+        return torch.tanh(c_raw).detach().cpu().numpy().astype(np.float32)
+
+    @torch.no_grad()
+    def act_prior(
+        self, obs: np.ndarray, context: Optional[np.ndarray] = None, deterministic: bool = True
+    ) -> np.ndarray:
+        """Query the context-conditioned prior policy `pi_theta(z, c)` directly."""
+        self.net.eval()
+        z = self.net.encode(self._norm_obs(obs[None, :]))
+        ct = (
+            torch.from_numpy(np.asarray(context, dtype=np.float32)).to(self.device)
+            if context is not None
+            else None
+        )
+        act, _ = self.net.pi(z, deterministic=deterministic, ctx=ct)
+        return act.squeeze(0).cpu().numpy().astype(np.float32)
 
     def fit(
         self,
@@ -511,6 +722,8 @@ class TDMPC2WorldModel:
         tactile: Optional[np.ndarray] = None,
         done: Optional[np.ndarray] = None,
         episode_id: Optional[np.ndarray] = None,
+        phys_params: Optional[np.ndarray] = None,
+        context_window: int = 24,
         horizon: int = 3,
         epochs: int = 40,
         batch_size: int = 128,
@@ -519,8 +732,9 @@ class TDMPC2WorldModel:
         update_norm: Optional[bool] = None,
         seed: int = 0,
     ) -> Dict[str, float]:
-        """Train encoder, multi-step dynamics, distributional R/Q, tactile head & prior policy."""
+        """Train encoder, online tactile context encoder, dynamics, distributional R/Q, tactile & prior."""
         torch.manual_seed(seed)
+        rng_np = np.random.default_rng(seed)
         obs = np.asarray(obs, dtype=np.float32)
         act = np.asarray(act, dtype=np.float32)
         next_obs = np.asarray(next_obs, dtype=np.float32)
@@ -538,6 +752,23 @@ class TDMPC2WorldModel:
             ep_ids = np.zeros(n, dtype=np.int32)
         else:
             ep_ids = np.asarray(episode_id, dtype=np.int32).reshape(-1)
+        has_phys = phys_params is not None
+        if has_phys:
+            phys_arr = np.asarray(phys_params, dtype=np.float32).reshape(n, self.phys_dim)
+            phys_t = torch.from_numpy(phys_arr).to(self.device)
+        else:
+            phys_t = None
+
+        # Precompute index table per episode for fast online context sampling
+        ep_to_indices: Dict[int, np.ndarray] = {}
+        for eid in np.unique(ep_ids):
+            ep_to_indices[int(eid)] = np.where(ep_ids == eid)[0]
+        # Compute per-episode total returns for episode-level advantage weighting of pi(z, c)
+        ep_ret_map: Dict[int, float] = {
+            eid: float(np.sum(reward[idxs])) for eid, idxs in ep_to_indices.items()
+        }
+        ep_returns = np.array([ep_ret_map[int(e)] for e in ep_ids], dtype=np.float32)
+        ep_ret_t = torch.from_numpy(ep_returns).to(self.device)
 
         # Preserve pretrained feature scaling during online fine-tuning unless explicitly updated
         do_norm = (not self._norm_fitted) if update_norm is None else bool(update_norm)
@@ -562,7 +793,8 @@ class TDMPC2WorldModel:
         if not valid_starts:
             h_steps = 1
             valid_starts = list(range(n))
-        starts_t = torch.tensor(valid_starts, dtype=torch.long, device=self.device)
+        starts_np = np.asarray(valid_starts, dtype=np.int64)
+        k_ctx = max(4, min(int(context_window), max(4, n)))
 
         for pg in self._wm_opt.param_groups:
             pg["lr"] = lr
@@ -570,14 +802,35 @@ class TDMPC2WorldModel:
             pg["lr"] = lr * 0.5
 
         self.net.train()
-        stats = {"dyn_mse": 0.0, "rew_ce": 0.0, "rew_mse": 0.0, "q_ce": 0.0, "tactile_loss": 0.0, "pi_loss": 0.0}
+        stats = {
+            "dyn_mse": 0.0,
+            "rew_ce": 0.0,
+            "rew_mse": 0.0,
+            "q_ce": 0.0,
+            "tactile_loss": 0.0,
+            "sysid_loss": 0.0,
+            "pi_loss": 0.0,
+        }
 
         for _ in range(epochs):
-            perm = starts_t[torch.randperm(len(starts_t), device=self.device)]
-            d_acc = rce_acc = rmse_acc = q_acc = t_acc = pi_acc = 0.0
+            perm_np = rng_np.permutation(starts_np)
+            d_acc = rce_acc = rmse_acc = q_acc = t_acc = sid_acc = pi_acc = 0.0
             nb = 0
-            for s in range(0, len(perm), batch_size):
-                idx0 = perm[s : s + batch_size]
+            for s in range(0, len(perm_np), batch_size):
+                idx0_np = perm_np[s : s + batch_size]
+                bs = len(idx0_np)
+                # Sample K context transitions from the SAME episode for each batch element
+                ctx_idx_np = np.empty((bs, k_ctx), dtype=np.int64)
+                for bi, i0 in enumerate(idx0_np):
+                    pool = ep_to_indices[int(ep_ids[i0])]
+                    ctx_idx_np[bi] = rng_np.choice(pool, size=k_ctx, replace=(len(pool) < k_ctx))
+
+                idx0 = torch.from_numpy(idx0_np).to(self.device)
+                ctx_idx = torch.from_numpy(ctx_idx_np).to(self.device)
+
+                c = self.net.encode_context(
+                    next_t[ctx_idx], act_t[ctx_idx], rew_t[ctx_idx], tac_t[ctx_idx]
+                )  # (B, context_dim)
                 z = self.net.encode(obs_t[idx0])
                 zs_for_pi: List[torch.Tensor] = [z.detach()]
 
@@ -597,16 +850,17 @@ class TDMPC2WorldModel:
 
                     with torch.no_grad():
                         z_next_tgt = self.net.encode(next_t[ih])
-                        a_next, _ = self.net.pi(z_next_tgt, deterministic=False)
-                        q_next = self.target_net.q_values(z_next_tgt, a_next, reduce="min2")
+                        c_det = c.detach()
+                        a_next, _ = self.net.pi(z_next_tgt, deterministic=False, ctx=c_det)
+                        q_next = self.target_net.q_values(z_next_tgt, a_next, reduce="min2", ctx=c_det)
                         td_target = rh + self.gamma * (1.0 - dh) * q_next
                         td_two_hot = self.net.two_hot(td_target)
                         r_two_hot = self.net.two_hot(rh)
 
-                    z_next_pred = self.net.next_latent(z, ah)
-                    r_logits = self.net.reward_logits(z, ah)
-                    q_logits = self.net.q_logits(z, ah)  # (E, B, num_bins)
-                    tac_pred = self.net.predict_tactile(z, ah)
+                    z_next_pred = self.net.next_latent(z, ah, c)
+                    r_logits = self.net.reward_logits(z, ah, c)
+                    q_logits = self.net.q_logits(z, ah, c)  # (E, B, num_bins)
+                    tac_pred = self.net.predict_tactile(z, ah, c)
 
                     dyn_loss = dyn_loss + w_h * F.mse_loss(z_next_pred, z_next_tgt)
                     rew_loss = rew_loss + w_h * (-(r_two_hot * F.log_softmax(r_logits, dim=-1)).sum(dim=-1).mean())
@@ -618,23 +872,46 @@ class TDMPC2WorldModel:
                     z = z_next_pred
                     zs_for_pi.append(z.detach())
 
-                total_wm = 10.0 * dyn_loss + 1.0 * rew_loss + 0.5 * q_loss + 1.0 * tac_loss
+                if phys_t is not None:
+                    sysid_pred = self.net.predict_sysid(c)
+                    sysid_loss = F.smooth_l1_loss(sysid_pred, phys_t[idx0])
+                else:
+                    sysid_loss = torch.tensor(0.0, device=self.device)
+
+                # Conservative Q-Learning (CQL) OOD regularizer: prevents Q-heads from
+                # hallucinating inflated values on unvisited boundary actions (e.g. dz=+1.0)
+                a_ood = torch.empty_like(act_t[idx0]).uniform_(-1.0, 1.0)
+                q_ood_all = self.net.q_values(zs_for_pi[0], a_ood, reduce="all", ctx=c.detach())
+                q_in_all = self.net.q_values(zs_for_pi[0], act_t[idx0], reduce="all", ctx=c.detach())
+                cql_loss = F.relu(q_ood_all - q_in_all.detach() + 0.25).mean()
+
+                total_wm = (
+                    10.0 * dyn_loss
+                    + 1.0 * rew_loss
+                    + 0.5 * q_loss
+                    + 1.5 * tac_loss
+                    + 2.5 * sysid_loss
+                    + 0.15 * cql_loss
+                )
                 self._wm_opt.zero_grad(set_to_none=True)
                 total_wm.backward()
                 torch.nn.utils.clip_grad_norm_(self.net.parameters(), 10.0)
                 self._wm_opt.step()
 
-                # Policy prior update: pessimistic ensemble Q + advantage-weighted BC anchor (prevents OOD Q exploitation)
+                # Context-conditioned policy prior update: conservative Q + strong return-weighted BC
                 z0_det = zs_for_pi[0]
-                a_pi0, ent0 = self.net.pi(z0_det, deterministic=False)
-                q_pi0 = self.net.q_values(z0_det, a_pi0, reduce="lcb")
+                c_det = c.detach()
+                a_pi0, ent0 = self.net.pi(z0_det, deterministic=False, ctx=c_det)
+                q_pi0 = self.net.q_values(z0_det, a_pi0, reduce="lcb", ctx=c_det)
                 with torch.no_grad():
-                    q_data = self.net.q_values(z0_det, act_t[idx0], reduce="mean")
-                    adv = q_data - q_data.mean()
-                    w_awbc = torch.clamp(torch.exp(1.5 * adv), 0.1, 5.0)
+                    q_data = self.net.q_values(z0_det, act_t[idx0], reduce="mean", ctx=c_det)
+                    r_ep_b = ep_ret_t[idx0]
+                    r_norm = (r_ep_b - r_ep_b.mean()) / (r_ep_b.std() + 1e-3)
+                    adv = 0.4 * (q_data - q_data.mean()) + 1.0 * r_norm
+                    w_awbc = torch.clamp(torch.exp(1.5 * adv), 0.02, 10.0)
                     w_awbc = w_awbc / (w_awbc.mean() + 1e-6)
                 bc_loss = (w_awbc * ((a_pi0 - act_t[idx0]) ** 2).mean(dim=-1)).mean()
-                pi_loss = (-0.25 * q_pi0.mean() + 2.0 * bc_loss - 1e-3 * ent0.mean())
+                pi_loss = (-0.05 * q_pi0.mean() + 4.0 * bc_loss - 5e-4 * ent0.mean())
                 self._pi_opt.zero_grad(set_to_none=True)
                 pi_loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.net.policy_head.parameters(), 5.0)
@@ -647,6 +924,7 @@ class TDMPC2WorldModel:
                 rmse_acc += float(rew_mse.item())
                 q_acc += float(q_loss.item())
                 t_acc += float(tac_loss.item())
+                sid_acc += float(sysid_loss.item())
                 pi_acc += float(pi_loss.item())
                 nb += 1
 
@@ -657,6 +935,7 @@ class TDMPC2WorldModel:
                 "rew_mse": rmse_acc / denom,
                 "q_ce": q_acc / denom,
                 "tactile_loss": t_acc / denom,
+                "sysid_loss": sid_acc / denom,
                 "pi_loss": pi_acc / denom,
             }
 
@@ -671,6 +950,8 @@ class TDMPC2WorldModel:
             "latent_dim": self.latent_dim,
             "hidden_dim": self.hidden_dim,
             "tactile_dim": self.tactile_dim,
+            "context_dim": self.context_dim,
+            "phys_dim": self.phys_dim,
             "num_q": self.num_q,
             "num_bins": self.num_bins,
             "gamma": self.gamma,
@@ -692,6 +973,8 @@ class TDMPC2WorldModel:
             latent_dim=int(payload["latent_dim"]),
             hidden_dim=int(payload["hidden_dim"]),
             tactile_dim=int(payload.get("tactile_dim", 10)),
+            context_dim=int(payload.get("context_dim", 16)),
+            phys_dim=int(payload.get("phys_dim", 5)),
             num_q=int(payload.get("num_q", 5)),
             num_bins=int(payload.get("num_bins", 51)),
             gamma=float(payload.get("gamma", 0.95)),
@@ -722,6 +1005,7 @@ class TDMPC2Planner:
         min_std: float = 0.05,
         action_penalty: float = 0.005,
         terminal_q_weight: float = 0.35,
+        trust_radius: float = 0.0,
         seed: int = 0,
     ) -> None:
         self.wm = world_model
@@ -734,42 +1018,98 @@ class TDMPC2Planner:
         self.min_std = float(min_std)
         self.action_penalty = float(action_penalty)
         self.terminal_q_weight = float(terminal_q_weight)
+        self.trust_radius = float(trust_radius)
         self.seed = int(seed)
         self.mean_plan = np.zeros((self.horizon, self.wm.act_dim), dtype=np.float32)
+        self.anchor = np.zeros(self.wm.act_dim, dtype=np.float32)
+        self.context = np.zeros(self.wm.context_dim, dtype=np.float32)
+        self._ctx_buf: List[Tuple[np.ndarray, np.ndarray, float, np.ndarray]] = []
+        self._ctx_window = 32
 
-    def reset(self) -> None:
-        self.mean_plan[:] = 0.0
+    def reset(self, keep_context: bool = True) -> None:
+        self.mean_plan[:] = self.anchor[None, :]
+        if not keep_context:
+            self.context[:] = 0.0
+            self.anchor[:] = 0.0
+            self._ctx_buf.clear()
+
+    def set_anchor(self, anchor: np.ndarray) -> None:
+        """Set calibrated hardware equilibrium anchor so MPPI never collapses to uncalibrated 0 on rest frames."""
+        self.anchor = np.clip(
+            np.asarray(anchor, dtype=np.float32).reshape(self.wm.act_dim), -1.0, 1.0
+        ).copy()
+        self.mean_plan[:] = self.anchor[None, :]
+
+    def set_context(self, context: np.ndarray) -> None:
+        self.context = np.asarray(context, dtype=np.float32).reshape(self.wm.context_dim).copy()
+
+    def observe_transition(
+        self, next_obs: np.ndarray, act: np.ndarray, reward: float, tactile: np.ndarray, blend: float = 0.35
+    ) -> np.ndarray:
+        """Online mid-episode tactile context update from the latest transition."""
+        self._ctx_buf.append(
+            (
+                np.asarray(next_obs, dtype=np.float32),
+                np.asarray(act, dtype=np.float32),
+                float(reward),
+                np.asarray(tactile, dtype=np.float32),
+            )
+        )
+        if len(self._ctx_buf) > self._ctx_window:
+            self._ctx_buf.pop(0)
+        if len(self._ctx_buf) >= 4:
+            nos = np.stack([x[0] for x in self._ctx_buf])
+            acts = np.stack([x[1] for x in self._ctx_buf])
+            rews = np.array([x[2] for x in self._ctx_buf], dtype=np.float32)
+            tacs = np.stack([x[3] for x in self._ctx_buf])
+            c_new = self.wm.infer_context(nos, acts, rews, tacs)
+            self.context = ((1.0 - blend) * self.context + blend * c_new).astype(np.float32)
+        return self.context
 
     @torch.no_grad()
     def plan(self, obs: np.ndarray) -> np.ndarray:
-        """Run multi-iteration TD-MPC2 MPPI in latent space with terminal Q bootstrapping."""
+        """Run context-conditioned multi-iteration TD-MPC2 MPPI in latent space."""
         dev = self.wm.device
         net = self.wm.net
         net.eval()
 
         z0 = net.encode(self.wm._norm_obs(obs[None, :]))  # (1, D)
+        ctx_t = torch.from_numpy(self.context).to(dev)
         H = self.horizon
         A = self.wm.act_dim
 
-        # 1) Roll out learned prior policy trajectories to seed high-value modes
+        # 1) Roll out learned context-conditioned prior policy pi(z, c) trajectories
         pi_actions = torch.zeros((self.num_pi_trajs, H, A), device=dev, dtype=torch.float32)
         if self.num_pi_trajs > 0:
             z_pi = z0.repeat(self.num_pi_trajs, 1)
             for h in range(H):
-                a_h, _ = net.pi(z_pi, deterministic=(h == 0))
+                a_h, _ = net.pi(z_pi, deterministic=(h == 0), ctx=ctx_t)
                 pi_actions[:, h, :] = a_h
-                z_pi = net.next_latent(z_pi, a_h)
+                z_pi = net.next_latent(z_pi, a_h, ctx_t)
 
         mean = torch.from_numpy(self.mean_plan).to(dev)
+        anchor_t = torch.from_numpy(self.anchor).to(dev)
         std = torch.full((H, A), self.action_std, device=dev, dtype=torch.float32)
         n_gauss = self.num_samples - self.num_pi_trajs
+        lo_t = (
+            torch.clamp(anchor_t - self.trust_radius, -1.0, 1.0)
+            if self.trust_radius > 0.0
+            else torch.full((A,), -1.0, device=dev, dtype=torch.float32)
+        )
+        hi_t = (
+            torch.clamp(anchor_t + self.trust_radius, -1.0, 1.0)
+            if self.trust_radius > 0.0
+            else torch.full((A,), 1.0, device=dev, dtype=torch.float32)
+        )
+        if self.num_pi_trajs > 0 and self.trust_radius > 0.0:
+            pi_actions = torch.clamp(pi_actions, lo_t, hi_t)
 
         for _ in range(self.num_iters):
             noise = torch.randn((n_gauss, H, A), device=dev) * std.unsqueeze(0)
-            gauss_cands = torch.clamp(mean.unsqueeze(0) + noise, -1.0, 1.0)
-            gauss_cands[0] = 0.0  # nominal DP+IK zero-residual safety anchor
+            gauss_cands = torch.clamp(mean.unsqueeze(0) + noise, lo_t, hi_t)
+            gauss_cands[0] = anchor_t.unsqueeze(0).expand(H, A)  # calibrated hardware equilibrium anchor
             if n_gauss > 1:
-                gauss_cands[1] = mean  # preserve unperturbed warm-start trajectory
+                gauss_cands[1] = torch.clamp(mean, lo_t, hi_t)  # preserve unperturbed warm-start trajectory
             cands = torch.cat([pi_actions, gauss_cands], dim=0) if self.num_pi_trajs > 0 else gauss_cands
 
             z = z0.repeat(cands.shape[0], 1)
@@ -777,16 +1117,17 @@ class TDMPC2Planner:
             discount = 1.0
             for h in range(H):
                 ah = cands[:, h, :]
-                r_hat = net.predict_reward(z, ah)
-                reg = self.action_penalty * (ah * ah).sum(dim=-1)
+                r_hat = net.predict_reward(z, ah, ctx_t)
+                diff = ah - anchor_t.unsqueeze(0)
+                reg = self.action_penalty * (diff * diff).sum(dim=-1)
                 returns = returns + discount * (r_hat - reg)
-                z = net.next_latent(z, ah)
+                z = net.next_latent(z, ah, ctx_t)
                 discount *= self.wm.gamma
 
-            # Pessimistic terminal Q-value bootstrap at z_H using prior policy pi(z_H)
+            # Pessimistic terminal Q-value bootstrap at z_H using prior policy pi(z_H, c)
             if self.terminal_q_weight > 0.0:
-                a_term, _ = net.pi(z, deterministic=True)
-                q_term = net.q_values(z, a_term, reduce="lcb")
+                a_term, _ = net.pi(z, deterministic=True, ctx=ctx_t)
+                q_term = net.q_values(z, a_term, reduce="lcb", ctx=ctx_t)
                 returns = returns + discount * self.terminal_q_weight * q_term
 
             # Top-k elite softmax MPPI update
@@ -800,5 +1141,5 @@ class TDMPC2Planner:
 
         plan_np = torch.clamp(mean, -1.0, 1.0).cpu().numpy().astype(np.float32)
         self.mean_plan[:-1] = plan_np[1:]
-        self.mean_plan[-1] = plan_np[-1]
+        self.mean_plan[-1] = self.anchor
         return plan_np[0]

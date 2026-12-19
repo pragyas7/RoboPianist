@@ -21,10 +21,10 @@ Bimanual Shadow Hands (left + right) on independent 6-DOF gantries play MusicXML
    - Automatic **FluidSynth + Concert-Grand SoundFont (`.sf2`)** audio rendering (e.g., FreePats Salamander Grand Yamaha C5 at `assets/piano.sf2`, `-g 1.0` with 0.88 peak normalization), with seamless fallback to the built-in 44.1 kHz stereo physical-modeling piano synth + zero-dependency Standard MIDI File export.
    - Headless offscreen video renderer (`av`/H.264 `.mp4` or `.webp`) with live 3D glowing keys (gold RH / cyan LH), Synthesia-style falling-note preview ribbon, synchronized 88-key mini-keyboard, sustain-pedal badge, and timeline HUD overlay, plus an HTML concert showcase generator (`scripts/build_showcase.py`).
 5. **Residual RL, PyTorch Flow Matching Transformer & TD-MPC2 World-Model MPC (`src/rl/`)**:
-   - Gymnasium-compatible `BimanualPianoResidualEnv` (`src/rl/env.py`) with physics domain randomization (`±10%` key stiffness, `±8%` actuator gain) layering bounded 16-DOF gantry/finger residuals over the nominal DP+IK controller.
+   - Gymnasium-compatible `BimanualPianoResidualEnv` (`src/rl/env.py`, `OBS_DIM=134`) with physics domain randomization (`±10%` key stiffness, `±8%` actuator gain), **10-D peak fingertip `<touch>` tactile forces + 10-D per-finger tracking lag + 4-D active key deficit & neighbor-key lateral slip observations**, and physically pure `ctrl`-only gantry + virtual-stiffness residuals (`q_cmd = q_nom + beta * (q_nom - q_act)`).
    - Pure-NumPy OpenAI-ES/ARS trainer (`scripts/train_residual_rl.py`, optional `--backend sb3` PPO) lifting Chopin *Revolutionary Étude*'s rapid octave passage from **37/44 (84.1%)** nominal up to **43/44 (97.7%, 0 strays)** in 6 iterations (`outputs/residual_policy.npz`).
    - **Zero-Shot Z₂ Mirror-Equivariant Flow Matching Transformer (`ActionChunkFlowTransformer`, `MirroredBimanualController`, `src/rl/flow_policy.py`)**: Exploits exact RH↔LH X-mirror equivariance (`0.0000` joint difference across all 22 Shadow Hand DOFs) so a single **1.08M-parameter** SDPA DiT AdaLN-Zero Transformer controls both hands in one batched MPS/CUDA ODE forward pass (`H=8` @ 40 Hz, anchor-consistent world-space chunk decoding, causal-confusion-free 109-D score-lookahead + tactile/regime input, online MuJoCo DAgger). Trained in **2.6 minutes** on Apple MPS GPU across **118,310 canonical frames (24.6 min, 19 training songs)** (`outputs/mirror_teacher_dataset.npz` → `outputs/flow_mirror_transformer.pt`), achieving **0.590 Mean Unseen Zero-Shot 20 Hz F1** across 3 completely unseen songs (**0.833** on unseen *Official Twinkle*, **0.921** in-dist on *Bach Minuet*) — surpassing OmniPianist's published `0.550` zero-shot average. Pure-NumPy `ConditionalFlowMatchingPolicy` preserved for zero-torch environments.
-   - **PyTorch TD-MPC2 World Model + Online MPPI MPC (`TDMPC2WorldModel`, `TDMPC2Planner`, `src/rl/world_model.py`)**: 1.11M-parameter SimNorm encoder + multi-step latent dynamics + Two-Hot SymLog distributional reward & 5-head pessimistic LCB Q-ensemble (Polyak EMA target) + **10-D fingertip tactile force prediction head** (`MAE = 0.0218`) + advantage-weighted BC prior policy. Pretrained across multi-piece domain randomization (`--multi-piece`) and adapts online in 6 physical rollouts under severe sim-to-real perturbations (`+65%` key stiffness, `-45%` actuator gain, `+7.0mm` lateral drift on both hands).
+   - **Tactile-Feedback Context-Conditioned TD-MPC2 (`TDMPC2WorldModel`, `TDMPC2Planner`, `src/rl/world_model.py`)**: **1.18M-parameter** SimNorm encoder + **piece-invariant online tactile/proprioceptive System-ID context encoder** `c = g_theta({phys_obs, a, r, tactile})` + Test-Time Latent Context Adaptation (TTCA) + multi-step latent dynamics + Two-Hot SymLog distributional reward & 5-head CQL-regularized Q-ensemble + 10-D fingertip tactile force prediction head + calibrated-anchor trust-region MPPI planner. Pretrained across 60 multi-piece DR episodes and adapts online in **6 physical rollouts** with **zero hardcoded drift sign**, recovering **`0/44 → 43/44` (`97.7%`, `0` strays, `20 Hz F1 = 0.338`)** under `+65%` stiff / `-45%` gain / `+7.0mm` drift, **`8/44 → 38/44` (`0` strays)** on unseen opposite `-7.5mm` drift + `2.0×` damping, and **`18/32 → 32/32` (`100.0%`, `20 Hz F1 = 0.922`)** on unseen *Official Twinkle*.
 
 ## Quick Start (Unified CLI)
 
@@ -59,7 +59,7 @@ PYTHONPATH=. python -m src.cli train-rl --iters 6 --pop 4 --out outputs/residual
 # 7. Generate 118k-frame Z2 mirror-equivariant 40Hz dataset, train zero-shot Flow Transformer + DAgger & TD-MPC2 (MPS/CUDA/CPU):
 PYTHONPATH=. python -m src.cli dataset --mode mirror --all-builtin --full --max-sec 75 --hz 40 --workers 6 --out outputs/mirror_teacher_dataset.npz
 PYTHONPATH=. python -m src.cli train-flow --dataset outputs/mirror_teacher_dataset.npz --backend torch --dagger-rounds 1 --out outputs/flow_mirror_transformer.pt
-PYTHONPATH=. python -m src.cli bench-wm --backend torch --multi-piece --rollouts 6 --out outputs/tdmpc2_world_model.pt
+PYTHONPATH=. python -m src.cli bench-wm --backend torch --multi-piece --unseen-suite --rollouts 6 --out outputs/tdmpc2_world_model.pt
 
 # 8. Run full-length (--full) concert marathon stress tests, tune DP costs & build HTML showcase:
 PYTHONPATH=. python scripts/bench_full_length.py --json-out outputs/full_length_bench.json
@@ -149,15 +149,25 @@ Pure neural closed-loop MuJoCo rollouts (no teacher FSM at test time) from a sin
 | **Unseen Zero-Shot** | **Chopin Nocturne in C# minor** | **0.467** | 0.459 | 0.211 |
 | **Mean Unseen Zero-Shot (3 pieces)** | *vs. OmniPianist 0.550 zero-shot* | **0.590** | **0.580** | **0.264** |
 
-### Sim-to-Real Adaptation: PyTorch TD-MPC2 World-Model MPC (`python -m src.cli bench-wm --backend torch --multi-piece`)
+### Sim-to-Real Adaptation: Tactile-Feedback Context-Conditioned TD-MPC2 (`python -m src.cli bench-wm --backend torch --multi-piece --unseen-suite`)
 
-Under severe unmodeled sim-to-real mismatch (`+65%` key stiffness, `-45%` finger actuator gain, `+7.0mm` lateral hand-to-keyboard drift on both hands) with a 6-rollout physical adaptation budget on Apple MPS GPU (`1.11M` params, 10-D fingertip tactile force MAE `0.0218`):
+Using `BimanualPianoResidualEnv`'s 134-D tactile/proprioceptive observations (10-D peak fingertip `<touch>` + 10-D per-finger tracking lag + 4-D key deficit & lateral slip), piece-invariant online System-ID context encoder + TTCA, CQL-regularized 5-head Q-ensemble, and calibrated-anchor trust-region MPPI (`1.18M` params on Apple MPS GPU, 6-rollout adaptation budget, zero hardcoded drift sign):
+
+**Primary Benchmark (`+65%` key stiffness, `-45%` actuator gain, `+7.0mm` lateral drift, Chopin *Revolutionary*):**
 
 | Method | Rollouts | Hits | Strays | 20 Hz F1 | ±60ms F1 | Reward |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Unadapted Base Controller (`action=0`) | 0 | 0/44 | 0 | 0.000 | 0.000 | 0.00 |
 | Model-Free Residual RL (ES, HandelBot-style) | 6 | 0/44 | 0 | 0.000 | 0.000 | 0.00 |
-| **PyTorch TD-MPC2 World-Model MPC (Ours)** | **6** | **25/44** | **0** | **0.066** | **0.077** | **20.53** |
+| **Tactile-Context TD-MPC2 (Ours)** | **6** | **43/44 (97.7%)** | **0** | **0.338** | **0.176** | **38.19** |
+
+**Unseen Physics Regimes & Unseen Piece Generalization (Exact Same Pretrained Tactile TD-MPC2, 6 Rollouts):**
+
+| Unseen Regime | Base Hits | Adapted Hits | Strays | Base 20 Hz F1 | Adapted 20 Hz F1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Opposite Drift (`-7.5mm`) + Extreme Stiff (`+80%`) + `2.0×` Damp (*Revolutionary*) | 8/44 | **38/44 (86.4%)** | **0** | 0.036 | **0.192** |
+| Asymmetric RH `+7.0mm` / LH `-6.5mm` + `1.5×` Damp (*Unseen Bach Minuet*) | 10/21 | **15/21 (71.4%)** | **0** | 0.738 | 0.514 |
+| **Unseen Piece: Official Twinkle** (`+70%` Stiff, `-50%` Gain, `1.8×` Damp, `+6.5mm`) | 18/32 | **32/32 (100.0%)** | **0** | 0.674 | **0.922** |
 
 ### Quantitative Fingering Evaluation (`python -m src.cli eval` & `tune-dp`)
 

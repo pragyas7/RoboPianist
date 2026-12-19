@@ -111,14 +111,17 @@ def test_part5_cli_and_residual_rl_env():
     ]
     env = BimanualPianoResidualEnv(events=events, hands="both", control_hz=25.0)
     obs, info = env.reset(seed=42)
+    assert env.OBS_DIM == 134
     assert obs.shape == (env.OBS_DIM,) and obs.dtype == np.float32
 
     total_reward = 0.0
+    max_tactile = 0.0
     terminated = False
     steps = 0
     while not terminated and steps < 200:
         obs, reward, terminated, truncated, info = env.step(np.zeros(env.ACT_DIM, dtype=np.float32))
         total_reward += reward
+        max_tactile = max(max_tactile, float(np.max(obs[env.TACTILE_SLICE])))
         steps += 1
         assert not truncated
 
@@ -126,6 +129,8 @@ def test_part5_cli_and_residual_rl_env():
     assert info["hits"] == 4, f"Zero-action nominal policy should hit all 4 notes, got {info}"
     assert info["strays"] == 0, f"Zero-action nominal policy should have 0 strays, got {info}"
     assert info["hand_collisions"] == 0
+    assert max_tactile > 0.05, f"Expected nonzero tactile contact obs[110:120], got {max_tactile}"
+    assert info["tactile"].shape == (10,) and info["finger_lag"].shape == (10,) and info["contact_err"].shape == (4,)
     assert total_reward >= 3.5, f"Expected high positive reward, got {total_reward}"
 
 
@@ -326,23 +331,47 @@ def test_benchmark_rigor_flow_and_world_model():
                 atol=1e-4,
             )
 
-            # 4b. Full PyTorch TD-MPC2 (distributional Q + latent dynamics + 10-D tactile head + MPPI)
+            # 4b. Full PyTorch Tactile-Context TD-MPC2 (Online System-ID + TTCA + CQL Q + Trust-Region MPPI)
             tac = np.abs(rng.normal(0.0, 0.3, (96, 10))).astype(np.float32)
             ep_ids = np.repeat(np.arange(3, dtype=np.int32), 32)
-            tdwm = TDMPC2WorldModel(
-                obs_dim=20, act_dim=6, latent_dim=32, hidden_dim=64, tactile_dim=10, num_q=3, device="cpu", seed=0
+            phys_p = np.repeat(
+                np.array([[0.65, -0.45, 0.70, 0.70, 0.0], [0.80, -0.50, -0.75, -0.75, 1.0], [0.0, 0.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+                32,
+                axis=0,
             )
-            td_st = tdwm.fit(o, a, no, r, tactile=tac, episode_id=ep_ids, horizon=3, epochs=20, batch_size=32)
+            tdwm = TDMPC2WorldModel(
+                obs_dim=20, act_dim=6, latent_dim=32, hidden_dim=64, tactile_dim=10, context_dim=8, phys_dim=5, num_q=3, device="cpu", seed=0
+            )
+            td_st = tdwm.fit(
+                o, a, no, r, tactile=tac, episode_id=ep_ids, phys_params=phys_p, horizon=3, epochs=20, batch_size=32
+            )
             assert td_st["dyn_mse"] < 0.05 and td_st["tactile_loss"] < 0.5, td_st
-            tac_hat = tdwm.predict_tactile(o[:4], a[:4])
+            ctx_hat = tdwm.infer_context(no[:16], a[:16], r[:16], tac[:16])
+            assert ctx_hat.shape == (8,) and np.all(np.abs(ctx_hat) <= 1.0)
+            ctx_ttca = tdwm.adapt_context(o[:16], a[:16], no[:16], r[:16], tac[:16], init_context=ctx_hat, steps=5)
+            assert ctx_ttca.shape == (8,) and np.all(np.isfinite(ctx_ttca))
+            phys_est = tdwm.predict_physics(ctx_hat)
+            assert set(phys_est.keys()) == {"key_stiff_scale", "act_gain_scale", "rh_drift_mm", "lh_drift_mm", "key_damp_scale"}
+            tac_hat = tdwm.predict_tactile(o[:4], a[:4], context=ctx_hat)
             assert tac_hat.shape == (4, 10) and np.all(tac_hat >= 0.0)
-            td_planner = TDMPC2Planner(tdwm, horizon=3, num_samples=32, num_pi_trajs=4, num_iters=2, seed=0)
+            td_planner = TDMPC2Planner(
+                tdwm, horizon=3, num_samples=32, num_pi_trajs=4, num_iters=2, trust_radius=0.25, seed=0
+            )
+            anchor = np.full(6, 0.3, dtype=np.float32)
+            td_planner.set_context(ctx_ttca)
+            td_planner.set_anchor(anchor)
             td_act = td_planner.plan(o[0])
-            assert td_act.shape == (6,) and np.all(np.abs(td_act) <= 1.0)
+            assert td_act.shape == (6,) and np.all(np.abs(td_act - anchor) <= 0.25 + 1e-4)
+            td_planner.observe_transition(no[0], td_act, float(r[0]), tac[0])
             wm_path = os.path.join(td, "tdmpc2.pt")
             tdwm.save(wm_path)
             tdwm_loaded = TDMPC2WorldModel.load(wm_path, device="cpu")
             assert np.allclose(tdwm.encode(o[:2]), tdwm_loaded.encode(o[:2]), atol=1e-4)
+            assert np.allclose(
+                tdwm.infer_context(no[:8], a[:8], r[:8], tac[:8]),
+                tdwm_loaded.infer_context(no[:8], a[:8], r[:8], tac[:8]),
+                atol=1e-4,
+            )
 
 
 if __name__ == "__main__":

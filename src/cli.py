@@ -107,11 +107,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_flow.add_argument("--holdout", default=None)
     p_flow.add_argument("--out", default=None)
 
-    p_wm = sub.add_parser("bench-wm", help="Benchmark Base vs Model-Free RL vs PyTorch TD-MPC2 World-Model MPC.")
+    p_wm = sub.add_parser("bench-wm", help="Benchmark Base vs Model-Free RL vs Tactile-Context TD-MPC2.")
     p_wm.add_argument("--rollouts", type=int, default=6)
     p_wm.add_argument("--backend", choices=("torch", "numpy"), default=None)
-    p_wm.add_argument("--multi-piece", action="store_true", help="Pretrain TD-MPC2 across multi-piece domain randomization.")
+    p_wm.add_argument("--multi-piece", action="store_true", help="Pretrain Tactile TD-MPC2 across multi-piece domain randomization.")
+    p_wm.add_argument("--unseen-suite", action="store_true", help="Also benchmark 3 unseen perturbation regimes & unseen piece.")
     p_wm.add_argument("--out", default="outputs/tdmpc2_world_model.pt")
+    p_wm.add_argument("--json-out", default="outputs/tactile_tdmpc2_bench.json")
 
     return parser
 
@@ -262,11 +264,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "bench-wm":
         from scripts.benchmark_world_model import main as wm_main
 
-        wm_argv = ["benchmark_world_model.py", "--rollouts", str(args.rollouts), "--out", args.out]
+        wm_argv = [
+            "benchmark_world_model.py",
+            "--rollouts", str(args.rollouts),
+            "--out", args.out,
+            "--json-out", args.json_out,
+        ]
         if args.backend:
             wm_argv.extend(["--backend", args.backend])
         if args.multi_piece:
             wm_argv.append("--multi-piece")
+        if args.unseen_suite:
+            wm_argv.append("--unseen-suite")
         sys.argv = wm_argv
         wm_main()
         return 0

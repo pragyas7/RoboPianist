@@ -6,17 +6,21 @@ outputs bounded low-dimensional residual corrections on top of the nominal
 controller to learn micro-timing, fast-passage transitions, and virtuoso
 ornaments without learning piano playing from scratch.
 
-Observation space (float32, shape=(110,)):
-  - [0:6]    RH gantry (tx, ty, tz, vx, vy, vz)
-  - [6:12]   LH gantry (tx, ty, tz, vx, vy, vz)
-  - [12:22]  Next upcoming intended key targets (5 RH + 5 LH normalized MIDI)
-  - [22:110] 88 normalized piano key depressions (`qpos / KEY_DOWN` clipped [0, 1.5])
+Observation space (float32, shape=(134,)):
+  - [0:6]     RH gantry (tx, ty, tz, vx, vy, vz)
+  - [6:12]    LH gantry (tx, ty, tz, vx, vy, vz)
+  - [12:22]   Next upcoming intended key targets (5 RH + 5 LH normalized MIDI)
+  - [22:110]  88 normalized piano key depressions (`qpos / KEY_DOWN` clipped [0, 1.5])
+  - [110:120] 10-D fingertip `<touch>` peak contact forces (`tanh(F_N * 0.2)`, RH 1..5 + LH 1..5)
+  - [120:130] 10-D per-finger proprioceptive tracking lag (`clip(mean(q_nom - q_act), -1, 1)`)
+  - [130:132] 2-D per-hand active intended key deficit (`[rh_deficit, lh_deficit]`)
+  - [132:134] 2-D per-hand signed neighbor-key lateral slip (`[rh_lat_slip, lh_lat_slip]`)
 
 Action space (float32, shape=(16,), range=[-1, 1]):
   - [0:3]    RH gantry residual (d_tx, d_ty, d_tz) scaled by `gantry_residual_m`
-  - [3:8]    RH per-finger press curl residual (f1..f5) scaled by `finger_residual_rad`
+  - [3:8]    RH per-finger tracking-error / virtual-stiffness residual (f1..f5)
   - [8:11]   LH gantry residual (d_tx, d_ty, d_tz) scaled by `gantry_residual_m`
-  - [11:16]  LH per-finger press curl residual (f1..f5) scaled by `finger_residual_rad`
+  - [11:16]  LH per-finger tracking-error / virtual-stiffness residual (f1..f5)
 """
 
 from __future__ import annotations
@@ -80,8 +84,11 @@ def _make_box(low: float, high: float, shape: Tuple[int, ...]) -> Any:
 class BimanualPianoResidualEnv(_BASE_ENV):
     """Residual RL environment on top of RoboPianist's bimanual MuJoCo controller."""
 
-    OBS_DIM = 110
+    OBS_DIM = 134
     ACT_DIM = 16
+    TACTILE_SLICE = slice(110, 120)
+    LAG_SLICE = slice(120, 130)
+    CONTACT_ERR_SLICE = slice(130, 134)
 
     def __init__(
         self,
@@ -91,6 +98,7 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         control_hz: float = 50.0,
         gantry_residual_m: float = 0.008,
         finger_residual_rad: float = 0.08,
+        finger_stiffness_gain: float = 1.35,
         scene_path: Optional[str] = None,
         randomize_physics: bool = False,
     ) -> None:
@@ -104,11 +112,20 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         self.control_hz = float(control_hz)
         self.gantry_residual_m = float(gantry_residual_m)
         self.finger_residual_rad = float(finger_residual_rad)
+        self.finger_stiffness_gain = float(finger_stiffness_gain)
         self.randomize_physics = bool(randomize_physics)
         self.player = HandPlayer(model_path=scene_path)
         self._base_key_stiff = {
             midi: float(self.player.model.jnt_stiffness[
                 mujoco.mj_name2id(self.player.model, mujoco.mjtObj.mjOBJ_JOINT, f"k{midi}")
+            ])
+            for midi in self.player._key_q
+        }
+        self._base_key_damp = {
+            midi: float(self.player.model.dof_damping[
+                self.player.model.jnt_dofadr[
+                    mujoco.mj_name2id(self.player.model, mujoco.mjtObj.mjOBJ_JOINT, f"k{midi}")
+                ]
             ])
             for midi in self.player._key_q
         }
@@ -132,6 +149,9 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         self._total_hits = 0
         self._total_strays = 0
         self._total_collisions = 0
+        self._step_tactile_peak = np.zeros(10, dtype=np.float32)
+        self._step_finger_lag = np.zeros(10, dtype=np.float32)
+        self._step_contact_err = np.zeros(4, dtype=np.float32)
         self._rng = np.random.default_rng()
 
     def reset(
@@ -201,25 +221,110 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         self._total_hits = 0
         self._total_strays = 0
         self._total_collisions = 0
+        self._step_tactile_peak = np.zeros(10, dtype=np.float32)
+        self._step_finger_lag = np.zeros(10, dtype=np.float32)
+        self._step_contact_err = np.zeros(4, dtype=np.float32)
 
         return self._get_obs(), self._info()
 
+    @staticmethod
+    def _finger_joint_groups(prefix: str) -> Dict[int, Tuple[str, ...]]:
+        return {
+            1: (f"{prefix}_THJ5", f"{prefix}_THJ4", f"{prefix}_THJ3", f"{prefix}_THJ2", f"{prefix}_THJ1"),
+            2: (f"{prefix}_FFJ4", f"{prefix}_FFJ3", f"{prefix}_FFJ2", f"{prefix}_FFJ1"),
+            3: (f"{prefix}_MFJ4", f"{prefix}_MFJ3", f"{prefix}_MFJ2", f"{prefix}_MFJ1"),
+            4: (f"{prefix}_RFJ4", f"{prefix}_RFJ3", f"{prefix}_RFJ2", f"{prefix}_RFJ1"),
+            5: (f"{prefix}_LFJ5", f"{prefix}_LFJ4", f"{prefix}_LFJ3", f"{prefix}_LFJ2", f"{prefix}_LFJ1"),
+        }
+
+    def _read_tactile_raw(self) -> np.ndarray:
+        out = np.zeros(10, dtype=np.float32)
+        sensors = self.player._touch_sensors
+        if not sensors:
+            return out
+        sd = self.player.data.sensordata
+        for s_idx, side in enumerate(("rh", "lh")):
+            for f in range(1, 6):
+                sadr = sensors.get(f"{side}_touch_{f}")
+                if sadr is not None:
+                    out[s_idx * 5 + (f - 1)] = float(sd[sadr])
+        return out
+
+    def _compute_finger_lag(self) -> np.ndarray:
+        """Per-finger signed proprioceptive tracking lag `mean(q_nom - q_act)` (RH 1..5, LH 1..5)."""
+        lag = np.zeros(10, dtype=np.float32)
+        d = self.player.data
+        for h_idx, arm in enumerate((self.player.rh, self.player.lh)):
+            if arm is None:
+                continue
+            groups = self._finger_joint_groups(arm.prefix)
+            for f_idx, jnames in groups.items():
+                diffs = [
+                    float(arm._joints[jn]) - float(d.qpos[arm._joint_q[jn]])
+                    for jn in jnames
+                    if jn in arm._joints and jn in arm._joint_q
+                ]
+                if diffs:
+                    lag[h_idx * 5 + (f_idx - 1)] = float(np.clip(np.mean(diffs) * 2.5, -1.0, 1.0))
+        return lag
+
+    def _compute_contact_err(self) -> np.ndarray:
+        """Per-hand active key deficit & signed neighbor-key lateral slip `[rh_def, lh_def, rh_lat, lh_lat]`."""
+        err = np.zeros(4, dtype=np.float32)
+        d = self.player.data
+        for h_idx, arm in enumerate((self.player.rh, self.player.lh)):
+            if arm is None or arm not in self._active_arms or not hasattr(arm, "_active"):
+                continue
+            deficits: List[float] = []
+            slips: List[float] = []
+            for f_idx in range(1, 6):
+                act = arm._active[f_idx]
+                if act is None:
+                    continue
+                p = int(act.note.pitch)
+                qadr = self.player._key_q.get(p)
+                depth = float(d.qpos[qadr]) / KEY_DOWN if qadr is not None else 0.0
+                deficits.append(float(np.clip(1.0 - depth, 0.0, 1.0)))
+                right_d = 0.0
+                left_d = 0.0
+                for dp in (1, 2):
+                    qr = self.player._key_q.get(p + dp)
+                    ql = self.player._key_q.get(p - dp)
+                    if qr is not None:
+                        right_d += float(np.clip(d.qpos[qr] / KEY_DOWN, 0.0, 1.0))
+                    if ql is not None:
+                        left_d += float(np.clip(d.qpos[ql] / KEY_DOWN, 0.0, 1.0))
+                slips.append(float(np.clip(right_d - left_d, -1.0, 1.0)))
+            if deficits:
+                err[h_idx] = float(np.mean(deficits))
+                err[2 + h_idx] = float(np.mean(slips))
+        return err
+
     def _apply_residual(self, arm, act_slice: np.ndarray) -> None:
+        """Apply bounded Cartesian gantry offset + ctrl-only per-finger virtual-stiffness residual."""
         g_off = act_slice[:3] * self.gantry_residual_m
-        f_off = act_slice[3:8] * self.finger_residual_rad
+        f_gain = act_slice[3:8] * self.finger_stiffness_gain
         gantry_cmd = arm._gantry + g_off
         joints_cmd = dict(arm._joints)
-        p = arm.prefix
-        finger_j_map = {
-            0: f"{p}_THJ5",
-            1: f"{p}_FFJ3",
-            2: f"{p}_MFJ3",
-            3: f"{p}_RFJ3",
-            4: f"{p}_LFJ3",
-        }
-        for i, jn in finger_j_map.items():
-            if jn in joints_cmd:
-                joints_cmd[jn] = float(joints_cmd[jn] + f_off[i])
+        d = self.player.data
+        groups = self._finger_joint_groups(arm.prefix)
+        for f_idx, jnames in groups.items():
+            beta = float(f_gain[f_idx - 1])
+            if abs(beta) < 1e-5:
+                continue
+            for jn in jnames:
+                if jn in joints_cmd and jn in arm._joint_q:
+                    q_act = float(d.qpos[arm._joint_q[jn]])
+                    q_nom = float(joints_cmd[jn])
+                    # Pure position-target error amplification (strictly clamped to real ctrlrange)
+                    joints_cmd[jn] = float(q_nom + beta * (q_nom - q_act))
+        w_beta = float(np.mean(f_gain))
+        if abs(w_beta) > 1e-5:
+            for jn in (f"{arm.prefix}_WRJ2", f"{arm.prefix}_WRJ1"):
+                if jn in joints_cmd and jn in arm._joint_q:
+                    q_act = float(d.qpos[arm._joint_q[jn]])
+                    q_nom = float(joints_cmd[jn])
+                    joints_cmd[jn] = float(q_nom + w_beta * (q_nom - q_act))
         arm._command(gantry_cmd, joints_cmd)
 
     def step(
@@ -237,6 +342,10 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         step_hits = 0
         step_strays = 0
         step_collisions = 0
+        tac_peak = np.zeros(10, dtype=np.float32)
+        lag_acc = np.zeros(10, dtype=np.float32)
+        cerr_acc = np.zeros(4, dtype=np.float32)
+        n_sub = 0
 
         for _ in range(self._substeps):
             if self._t >= self._duration:
@@ -293,6 +402,11 @@ class BimanualPianoResidualEnv(_BASE_ENV):
             for arm in self._active_arms:
                 arm.observe_after_step()
 
+            tac_peak = np.maximum(tac_peak, self._read_tactile_raw())
+            lag_acc += self._compute_finger_lag()
+            cerr_acc += self._compute_contact_err()
+            n_sub += 1
+
             for midi, qadr in self.player._key_q.items():
                 depth = float(self.player.data.qpos[qadr])
                 if depth >= KEY_DOWN:
@@ -319,6 +433,10 @@ class BimanualPianoResidualEnv(_BASE_ENV):
             self._t += self._dt
 
         self._total_collisions += step_collisions
+        self._step_tactile_peak = np.tanh(tac_peak * 0.2).astype(np.float32)
+        denom = float(max(1, n_sub))
+        self._step_finger_lag = (lag_acc / denom).astype(np.float32)
+        self._step_contact_err = (cerr_acc / denom).astype(np.float32)
         action_pen = 0.02 * float(np.sum(act * act))
         reward = float(step_hits * 1.0 - step_strays * 2.0 - step_collisions * 5.0 - action_pen)
         terminated = bool(self._t >= self._duration)
@@ -351,6 +469,10 @@ class BimanualPianoResidualEnv(_BASE_ENV):
             qadr = self.player._key_q.get(midi)
             if qadr is not None:
                 obs[22 + (midi - 21)] = float(np.clip(d.qpos[qadr] / KEY_DOWN, 0.0, 1.5))
+        # 10-D fingertip <touch> peak contact forces + 10-D proprioceptive tracking lag + 4-D contact errors
+        obs[110:120] = self._step_tactile_peak
+        obs[120:130] = self._step_finger_lag
+        obs[130:134] = self._step_contact_err
         return obs
 
     def _info(self) -> Dict[str, Any]:
@@ -362,4 +484,7 @@ class BimanualPianoResidualEnv(_BASE_ENV):
             "strikes": self._total_strikes,
             "strays": self._total_strays,
             "hand_collisions": self._total_collisions,
+            "tactile": self._step_tactile_peak.copy(),
+            "finger_lag": self._step_finger_lag.copy(),
+            "contact_err": self._step_contact_err.copy(),
         }
