@@ -48,6 +48,7 @@ from src.control.gantry_planner import (
     group_clusters as _group_clusters,
     load_events,
     plan_clusters,
+    plan_sustain_pedal_schedule,
     schedule_notes,
 )
 from src.control.ik import (
@@ -107,8 +108,11 @@ class PlayResult:
     # Part 2: Physical contact safety telemetry (steps with RH<->LH palm contact)
     hand_collisions: int = 0
     layer_a_qp_steps: int = 0
-    # Benchmark rigor: official RoboPianist 20 Hz binary key roll (T, 88) & fingertip tactile peaks
+    # Benchmark rigor: official RoboPianist 20 Hz binary key roll (T, 88), physical CC64 damper-lift
+    # sounding roll (T, 88), physical sustain pedal state (T,), & fingertip tactile peaks
     key_roll_20hz: Optional[np.ndarray] = None
+    sounding_roll_20hz: Optional[np.ndarray] = None
+    pedal_roll_20hz: Optional[np.ndarray] = None
     tactile_peak_n: Dict[str, float] = field(default_factory=dict)
 
     @property
@@ -556,7 +560,20 @@ class HandPlayer:
             else None
         )
 
+        self._sustain_jid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "sustain_pedal")
+        self._sustain_qadr = (
+            int(self.model.jnt_qposadr[self._sustain_jid]) if self._sustain_jid >= 0 else -1
+        )
+        self._sustain_dof = (
+            int(self.model.jnt_dofadr[self._sustain_jid]) if self._sustain_jid >= 0 else -1
+        )
+        self._sustain_act_id = mujoco.mj_name2id(
+            self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, "A_sustain_pedal"
+        )
+
         key_dofs = set(self._key_dof.values())
+        if self._sustain_dof >= 0:
+            key_dofs.add(self._sustain_dof)
         self._arm_dofs = np.array(
             [d for d in range(self.model.nv) if d not in key_dofs], dtype=int
         )
@@ -721,7 +738,30 @@ class HandPlayer:
         dt = float(self.model.opt.timestep)
         frame_stride = max(1, int(round(0.05 / dt)))  # 20 Hz official RoboPianist frame grid
         key_roll_frames: List[np.ndarray] = []
+        sounding_roll_frames: List[np.ndarray] = []
+        pedal_roll_frames: List[bool] = []
         tactile_peaks: Dict[str, float] = {k: 0.0 for k in self._touch_sensors}
+
+        used_events = [
+            e
+            for e in events
+            if (use_rh and int(e.get("staff", 1)) == 1) or (use_lh and int(e.get("staff", 1)) == 2)
+        ]
+        planned_flat: List[ScheduledNote] = []
+        for arm in active_arms:
+            for cl, _, _ in arm._fitted:
+                planned_flat.extend(cl)
+        pedal_schedule = plan_sustain_pedal_schedule(used_events, planned_flat, duration)
+        sustain_latched: Set[int] = set()
+        phys_pedal_intervals: List[Tuple[float, float]] = []
+        phys_ped_open: Optional[float] = None
+        ped_lead = 0.020  # compensate ~18ms mechanical settling of physical spring-loaded brass pedal
+
+        def _pedal_target_at(t_now: float) -> float:
+            for p_start, p_end in pedal_schedule:
+                if (p_start - ped_lead) <= t_now < (p_end - ped_lead):
+                    return 1.0
+            return 0.0
 
         def _planned_vel_for(midi: int) -> int:
             for arm in active_arms:
@@ -760,6 +800,8 @@ class HandPlayer:
                     self.lh._command(self.lh._gantry, self.lh._joints)
                 if self.rh not in active_arms:
                     self.rh._command(self.rh._gantry, self.rh._joints)
+                if self._sustain_act_id >= 0:
+                    self.data.ctrl[self._sustain_act_id] = _pedal_target_at(t)
 
                 if has_gravity:
                     self.data.qfrc_applied[:] = 0.0
@@ -779,11 +821,25 @@ class HandPlayer:
                 for arm in active_arms:
                     arm.observe_after_step()
 
+                pedal_down = (
+                    self._sustain_qadr >= 0 and float(self.data.qpos[self._sustain_qadr]) >= 0.5
+                )
+                if pedal_down and phys_ped_open is None:
+                    phys_ped_open = round(t, 4)
+                elif not pedal_down and phys_ped_open is not None:
+                    if t - phys_ped_open >= 0.04:
+                        phys_pedal_intervals.append((phys_ped_open, round(t, 4)))
+                    phys_ped_open = None
+                if not pedal_down:
+                    sustain_latched.clear()
+
                 for midi, qadr in self._key_q.items():
                     scale = self._key_scale.get(midi, 1.0)
                     depth = float(self.data.qpos[qadr]) * scale
                     peaks[midi] = max(peaks[midi], depth)
                     if depth >= KEY_DOWN:
+                        if pedal_down:
+                            sustain_latched.add(midi)
                         if midi not in held_down:
                             held_down.add(midi)
                             st = round(t, 4)
@@ -808,10 +864,16 @@ class HandPlayer:
 
                 if step_idx % frame_stride == 0:
                     frame_row = np.zeros(88, dtype=bool)
+                    sound_row = np.zeros(88, dtype=bool)
                     for midi, qadr in self._key_q.items():
                         if float(self.data.qpos[qadr]) * self._key_scale.get(midi, 1.0) >= KEY_DOWN:
                             frame_row[midi - 21] = True
+                            sound_row[midi - 21] = True
+                        elif midi in sustain_latched:
+                            sound_row[midi - 21] = True
                     key_roll_frames.append(frame_row)
+                    sounding_roll_frames.append(sound_row)
+                    pedal_roll_frames.append(pedal_down)
 
                 if on_step is not None:
                     on_step(step_idx, t, self.model, self.data)
@@ -844,12 +906,9 @@ class HandPlayer:
             strike_events.append((st, midi, vel_out, round(duration, 4)))
         strike_events.sort(key=lambda x: (x[0], x[1]))
 
-        used_events = [
-            e
-            for e in events
-            if (use_rh and int(e.get("staff", 1)) == 1) or (use_lh and int(e.get("staff", 1)) == 2)
-        ]
-        pedal_intervals = estimate_sustain_pedal(used_events)
+        if phys_ped_open is not None and duration - phys_ped_open >= 0.04:
+            phys_pedal_intervals.append((phys_ped_open, round(duration, 4)))
+        pedal_intervals = phys_pedal_intervals if phys_pedal_intervals else estimate_sustain_pedal(used_events)
 
         return PlayResult(
             peaks={m: d for m, d in peaks.items() if d > 1e-5},
@@ -865,6 +924,8 @@ class HandPlayer:
             hand_collisions=hand_collisions,
             layer_a_qp_steps=self.layer_a_qp_steps,
             key_roll_20hz=np.asarray(key_roll_frames, dtype=bool) if key_roll_frames else None,
+            sounding_roll_20hz=np.asarray(sounding_roll_frames, dtype=bool) if sounding_roll_frames else None,
+            pedal_roll_20hz=np.asarray(pedal_roll_frames, dtype=bool) if pedal_roll_frames else None,
             tactile_peak_n=tactile_peaks,
         )
 

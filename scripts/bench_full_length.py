@@ -41,14 +41,14 @@ def main() -> None:
     results: List[dict] = []
     t_start = time.perf_counter()
 
-    print("| Piece (Full-Length) | Matched | Hit % | 20Hz F1 | ±50ms F1 | Omitted | Strays | Med Lat | Wall |")
-    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    print("| Piece (Full-Length) | Matched | Hit % | 20Hz F1 | CC64 F1 | ±50ms F1 | Omitted | Strays | Med Lat | Wall |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for entry in entries:
         r = run_entry(entry, full=True)
         results.append(r)
         print(
             f"| {r['title']} | {r['matched']}/{r['planned']} | {r['pct']:.1f}% | "
-            f"{r['frame_f1']:.3f} | {r['onset_f1']:.3f} | {r['omitted']} | {r['strays']} | "
+            f"{r['frame_f1']:.3f} | {r['sounding_f1']:.3f} | {r['onset_f1']:.3f} | {r['omitted']} | {r['strays']} | "
             f"{r['median_ms']:.0f}ms | {r['elapsed']:.1f}s |",
             flush=True,
         )
@@ -58,12 +58,13 @@ def main() -> None:
     tot_o = sum(r["omitted"] for r in results)
     tot_s = sum(r["strays"] for r in results)
     mean_f1 = sum(r["frame_f1"] for r in results) / max(1, len(results))
+    mean_sf1 = sum(r["sounding_f1"] for r in results) / max(1, len(results))
     mean_of1 = sum(r["onset_f1"] for r in results) / max(1, len(results))
     wall = time.perf_counter() - t_start
     print(
         f"\nFULL-LENGTH TOTAL across {len(results)} concert pieces: "
         f"{tot_m}/{tot_p} notes ({100.0 * tot_m / max(1, tot_p):.2f}%), "
-        f"Mean 20Hz F1={mean_f1:.3f}, Mean ±50ms F1={mean_of1:.3f}, "
+        f"Mean 20Hz F1={mean_f1:.3f}, Mean CC64 Sounding F1={mean_sf1:.3f}, Mean ±50ms F1={mean_of1:.3f}, "
         f"omitted={tot_o}, strays={tot_s} (wall={wall:.1f}s)"
     )
 
@@ -74,6 +75,7 @@ def main() -> None:
             "total_planned": tot_p,
             "overall_hit_pct": round(100.0 * tot_m / max(1, tot_p), 2),
             "mean_frame_f1_20hz": round(mean_f1, 4),
+            "mean_sounding_f1_20hz": round(mean_sf1, 4),
             "mean_onset_f1_50ms": round(mean_of1, 4),
             "total_omitted": tot_o,
             "total_strays": tot_s,

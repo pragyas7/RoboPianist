@@ -76,6 +76,22 @@ def test_part4_bimanual_sharing_and_eval():
     assert rh2[0]["pitches"] == [64, 71]
     assert lh2[0]["pitches"] == [55]
 
+    # Cross-staff sustained-bass rescue (Moonlight-style): LH sustains low bass octave [37, 49]
+    # for 2.0s while inner accompaniment [56] appears on staff=2 -> handed to free nearby RH
+    rh_cs = [
+        {"onset_sec": 0.5, "staff": 1, "pitches": [64], "notes": [{"pitch_midi": 64, "onset_sec": 0.5, "duration_sec": 0.2, "staff": 1}]},
+        {"onset_sec": 1.1, "staff": 1, "pitches": [64], "notes": [{"pitch_midi": 64, "onset_sec": 1.1, "duration_sec": 0.2, "staff": 1}]},
+    ]
+    lh_cs = [
+        {"onset_sec": 0.5, "staff": 2, "pitches": [37, 49], "notes": [
+            {"pitch_midi": 37, "onset_sec": 0.5, "duration_sec": 2.0, "staff": 2},
+            {"pitch_midi": 49, "onset_sec": 0.5, "duration_sec": 2.0, "staff": 2},
+        ]},
+        {"onset_sec": 0.8, "staff": 2, "pitches": [56], "notes": [{"pitch_midi": 56, "onset_sec": 0.8, "duration_sec": 0.2, "staff": 2}]},
+    ]
+    rh_cs2, lh_cs2, n_cs = redistribute_two_staff_chords(rh_cs, lh_cs)
+    assert n_cs == 1 and len(lh_cs2) == 1 and any(e["pitches"] == [56] for e in rh_cs2)
+
     # Built-in quantitative pedagogy suite via src.eval.metrics
     rows = evaluate_suite()
     tot_ex = sum(r["notes_exact"] for r in rows)
@@ -175,7 +191,21 @@ def test_advanced_tracks_rl_midi_hinged_dualarm():
 
     ctrl = DualArmWholeBodyController()
     assert len(ctrl.robot_dofs) == 62, f"Expected 62 robot DOFs, got {len(ctrl.robot_dofs)}"
-    assert ctrl.model.nu == 54 and ctrl.model.nsensor == 10
+    assert ctrl.model.nu == 55 and ctrl.model.nsensor == 10  # 54 robot + 1 physical CC64 sustain pedal
+    assert mujoco.mj_name2id(ctrl.model, mujoco.mjtObj.mjOBJ_ACTUATOR, "A_sustain_pedal") >= 0
+
+    # 4b. Physical CC64 sustain-pedal damper-lift test on HandPlayer
+    ped_events = [
+        {"onset_sec": 0.35, "staff": 1, "pitches": [60], "fingering": [1], "pedal": "start",
+         "notes": [{"pitch_midi": 60, "duration_sec": 0.20}]},
+        {"onset_sec": 1.05, "staff": 1, "pitches": [64], "fingering": [3], "pedal": "stop",
+         "notes": [{"pitch_midi": 64, "duration_sec": 0.20}]},
+    ]
+    ped_res = HandPlayer().play(ped_events, hands="right")
+    assert ped_res.pedal_roll_20hz is not None and bool(np.any(ped_res.pedal_roll_20hz))
+    assert ped_res.sounding_roll_20hz is not None
+    # Key 60 must sound longer under physical CC64 damper lift than finger-only key depression
+    assert int(ped_res.sounding_roll_20hz[:, 60 - 21].sum()) > int(ped_res.key_roll_20hz[:, 60 - 21].sum())
     mujoco.mj_resetData(ctrl.model, ctrl.data)
     mujoco.mj_forward(ctrl.model, ctrl.data)
     assert ctrl.data.ncon == 0, f"Unexpected rest collisions: {ctrl.data.ncon}"

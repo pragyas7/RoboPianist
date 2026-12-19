@@ -9,12 +9,12 @@ Bimanual Shadow Hands (left + right) on independent 6-DOF gantries play MusicXML
    - Tempo-mapped events with expressive rubato (`rit.`, `rall.`, `allargando`, `accel.`, `a tempo`), dynamic markings (`ppp`–`fff`) with crescendo/diminuendo hairpin interpolation, articulations (`staccato`, `staccatissimo`, `tenuto`, `accent`), trill/mordent ornament expansion, staggered grace-note runs, polyphonic top-voice melody voicing, explicit `<arpeggiate/>` flags, tied-note duration extension, and raw MusicXML `<pedal type="start|stop|change"/>` extraction.
    - Dynamic 3-staff hand redistribution for Liszt/Pletnev/Rachmaninoff notation.
 2. **Kinematics-Grounded Bimanual Fingering (`src/fingering/`)**:
-   - Joint 2-staff bimanual chord hand-sharing (`redistribute_two_staff_chords`), automatically rescuing unplayable wide-chord inner tones with the opposite hand.
+   - Joint 2-staff bimanual chord hand-sharing & cross-staff sustained-bass accompaniment rescue (`redistribute_two_staff_chords`), automatically rescuing unplayable wide-chord inner tones and handing cross-staff inner triplets (e.g., *Moonlight Sonata*) to a free nearby hand so the bass hand physically holds whole-measure octaves.
    - Bottom-to-top wide-chord and explicit `<arpeggiate/>` rolling (`expand_rolled_chords`).
    - Cached Viterbi DP solver for right and left hands grounded in exact Shadow Hand kinematics and polyphonic `held_pitches` voice-leading (**97.3%** exact note agreement on the pedagogy benchmark, 100% biomechanical legality).
 3. **Modular MuJoCo Physics & Bimanual Control (`src/control/`, `assets/scene_shadow.xml`, `assets/scene_shadow_hinged.xml`, `assets/scene_dual_arm.xml`)**:
    - Clean 5-module control architecture: `src/control/ik.py` (damped-least-squares finger IK & retract poses), `src/control/gantry_planner.py` (Gauss-Seidel lookahead smoothing, polyphonic frame-locking & pedaling), `src/control/finger_fsm.py` (1 kHz per-finger strike/hold/release FSM, curled-knuckle flips & online Layer B lead adaptation), `src/control/safety_shield.py` (bimanual crossing hover & 1 kHz OSQP Layer A separation shield), and `src/control/player.py` (top-level orchestrator).
-   - Full Earth gravity (`0 0 -9.81 m/s²`) with active RNE `qfrc_bias` gravity-compensation feedforward, 10 fingertip MuJoCo `<touch>` tactile sensors, double-escapement key re-triggering, and counterweighted key spring preloads—validated on prismatic keys (`scene_shadow.xml`), back-pivoted hinged piano levers (`scene_shadow_hinged.xml`, **204/204 = 100.0%** on Bach Minuet), and a **true 62-DOF dual-arm hardware scene** (`assets/scene_dual_arm.xml`: 2× 7-DOF KUKA-class arms + 2× articulated 24-DOF Shadow Hands, 54 actuators, 10 touch sensors, physical RH↔LH palm boxes & same-hand inter-finger collision capsules) playing full concert pieces end-to-end via `DualArmConcertPlayer` (`src/control/dual_arm_ik.py`, 12-D SE(3) whole-body OSQP IK with wrist & elbow separation constraints: **781/785 = 99.49%**, **0.872** mean 20 Hz F1, **0.946** mean ±50ms Onset F1, **0** palm collisions, **0** joint limit violations).
+   - Full Earth gravity (`0 0 -9.81 m/s²`) with active RNE `qfrc_bias` gravity-compensation feedforward, 10 fingertip MuJoCo `<touch>` tactile sensors, **physical 1-DOF spring-loaded CC64 sustain-pedal actuator (`sustain_pedal` + `A_sustain_pedal`)** with score-aware damper-lift string latching (`sounding_roll_20hz` & measured pedal intervals for FluidSynth audio), double-escapement key re-triggering, and counterweighted key spring preloads—validated on prismatic keys (`scene_shadow.xml`), back-pivoted hinged piano levers (`scene_shadow_hinged.xml`, **204/204 = 100.0%** on Bach Minuet), and a **true 62-DOF dual-arm hardware scene** (`assets/scene_dual_arm.xml`: 2× 7-DOF KUKA-class arms + 2× articulated 24-DOF Shadow Hands, 55 actuators incl. CC64 sustain pedal, 10 touch sensors, physical RH↔LH palm boxes & same-hand inter-finger collision capsules) playing full concert pieces end-to-end via `DualArmConcertPlayer` (`src/control/dual_arm_ik.py`, 12-D SE(3) whole-body OSQP IK with wrist & elbow separation constraints: **781/785 = 99.49%**, **0.872** mean 20 Hz F1, **0.946** mean ±50ms Onset F1, **0** palm collisions, **0** joint limit violations).
    - Exact X-mirrored left & right Shadow Hands (`0.0001mm` symmetry) with physical RH↔LH palm collision boxes, bimanual crossing hover clearance, and a live 1 kHz OSQP Layer A separation shield (`src/control/servo.py`).
    - Decoupled continuous gantry transport, parallel in-place curled-knuckle white↔black regime switching at `TZ_PRESS = 85mm`, dynamic virtuoso `THJ5` fast-octave tracking, online Layer B adaptive strike-lead, velocity-modulated strikes, and physical key-velocity measurement.
 4. **Concert-Grand SoundFont Audio & Synthesia HUD Video (`src/audio/piano_synth.py`, `scripts/render_video.py`)**:
@@ -85,41 +85,41 @@ A note counts as played at 9mm of key travel (keys bottom at 12mm).
 
 ### 16-Piece Conservatory + Official RoboPianist 20 Hz F1 Benchmark (`python -m src.cli bench`, 0 omitted)
 
-Evaluated with the official RoboPianist (Zakka et al., CoRL 2023) **20 Hz Frame-wise F1** and strict `mir_eval`-style **±50ms Onset F1** (`src/eval/metrics.py`):
+Evaluated with the official RoboPianist (Zakka et al., CoRL 2023) **20 Hz Frame-wise F1** (both strict finger-only `key_roll_20hz` and physical 1-DOF CC64 damper-pedal `sounding_roll_20hz`) and strict `mir_eval`-style **±50ms Onset F1** (`src/eval/metrics.py`):
 
-| Tier | Piece | Matched | Hit % | 20 Hz F1 | ±50ms F1 | Strays | Median Lat |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Tier 1 | Bach WTC I Prelude No. 1 (BWV 846) | 161/161 | **100.0%** | **0.903** | 0.975 | 0 | -8ms |
-| Tier 1 | Bach Minuet in G (BWV Anh. 114) | 87/87 | **100.0%** | **0.971** | **1.000** | 0 | -8ms |
-| Tier 1 | Mozart Sonata in C (K. 545, mvt 1) | 145/145 | **100.0%** | **0.891** | **1.000** | 0 | -1ms |
-| Tier 1 | Beethoven Für Elise (WoO 59) | 173/176 | 98.3% | **0.807** | 0.938 | 0 | -2ms |
-| Tier 2 | **RoboPianist Official: Twinkle (Rousseau)** | 32/32 | **100.0%** | **0.930** | **1.000** | 0 | -8ms |
-| Tier 2 | **RoboPianist Official: Nocturne Op. 9/2** | 67/67 | **100.0%** | **0.854** | **0.941** | 0 | 3ms |
-| Tier 2 | Beethoven Moonlight Sonata (mvt 1) | 182/184 | 98.9% | 0.665 | 0.989 | 0 | -5ms |
-| Tier 2 | Mozart Rondo alla Turca (K. 331) | 179/179 | **100.0%** | **0.845** | 0.975 | 1 | -2ms |
-| Tier 2 | Debussy Clair de Lune | 113/118 | 95.8% | **0.856** | 0.944 | 1 | 2ms |
-| Tier 2 | Scott Joplin Maple Leaf Rag (stride) | 189/189 | **100.0%** | **0.838** | 0.984 | 0 | 7ms |
-| Tier 3 | Liszt Liebestraum No. 3 | 104/104 | **100.0%** | **0.813** | 0.990 | 0 | 7ms |
-| Tier 3 | Chopin Ballade No. 1 in G minor | 127/128 | 99.2% | **0.806** | 0.933 | 0 | 2ms |
-| Tier 3 | Chopin Revolutionary Étude Op. 10/12 | 225/226 | **99.6%** | 0.571 | 0.872 | 0 | 12ms |
-| Tier 3 | Chopin Winter Wind Op. 25/11 (storm) | 90/90 | **100.0%** | **0.858** | 0.901 | 1 | 12ms |
-| Tier 3 | Liszt La Campanella (Paganini No. 3) | 124/124 | **100.0%** | 0.720 | 0.944 | 1 | 3ms |
-| Tier 3 | Tchaikovsky/Pletnev Pas de Deux (3-st) | 192/195 | 98.5% | 0.562 | 0.907 | 0 | 7ms |
+| Tier | Piece | Matched | Hit % | 20 Hz F1 (Finger) | CC64 F1 (Pedal) | ±50ms F1 | Strays | Median Lat |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tier 1 | Bach WTC I Prelude No. 1 (BWV 846) | 161/161 | **100.0%** | **0.903** | **0.906** | 0.975 | 0 | -8ms |
+| Tier 1 | Bach Minuet in G (BWV Anh. 114) | 87/87 | **100.0%** | **0.971** | **0.971** | **1.000** | 0 | -8ms |
+| Tier 1 | Mozart Sonata in C (K. 545, mvt 1) | 145/145 | **100.0%** | **0.891** | **0.891** | **1.000** | 0 | -3ms |
+| Tier 1 | Beethoven Für Elise (WoO 59) | 173/176 | 98.3% | **0.812** | **0.812** | 0.938 | 0 | -2ms |
+| Tier 2 | **RoboPianist Official: Twinkle (Rousseau)** | 32/32 | **100.0%** | **0.930** | **0.930** | **1.000** | 0 | -8ms |
+| Tier 2 | **RoboPianist Official: Nocturne Op. 9/2** | 67/67 | **100.0%** | **0.855** | **0.859** | **0.941** | 0 | 3ms |
+| Tier 2 | Beethoven Moonlight Sonata (mvt 1) | 184/184 | **100.0%** | 0.781 | **0.795** | 0.978 | 0 | 4ms |
+| Tier 2 | Mozart Rondo alla Turca (K. 331) | 179/179 | **100.0%** | **0.845** | **0.845** | 0.975 | 1 | -2ms |
+| Tier 2 | Debussy Clair de Lune | 113/118 | 95.8% | **0.846** | **0.882** | 0.862 | 2 | 2ms |
+| Tier 2 | Scott Joplin Maple Leaf Rag (stride) | 189/189 | **100.0%** | **0.838** | **0.859** | 0.984 | 0 | 7ms |
+| Tier 3 | Liszt Liebestraum No. 3 | 104/104 | **100.0%** | **0.838** | **0.850** | 0.990 | 0 | 2ms |
+| Tier 3 | Chopin Ballade No. 1 in G minor | 127/128 | 99.2% | **0.806** | **0.828** | 0.933 | 0 | 2ms |
+| Tier 3 | Chopin Revolutionary Étude Op. 10/12 | 225/226 | **99.6%** | 0.571 | 0.627 | 0.872 | 0 | 12ms |
+| Tier 3 | Chopin Winter Wind Op. 25/11 (storm) | 90/90 | **100.0%** | **0.859** | **0.859** | 0.901 | 1 | 12ms |
+| Tier 3 | Liszt La Campanella (Paganini No. 3) | 124/124 | **100.0%** | 0.720 | 0.720 | 0.944 | 1 | 3ms |
+| Tier 3 | Tchaikovsky/Pletnev Pas de Deux (3-st) | 192/195 | 98.5% | 0.565 | 0.661 | 0.907 | 0 | 7ms |
 
-**Total across all 16 pieces:** 2,190 / 2,205 notes (**99.3%**, 10/16 pieces at 100.0%), **0.806** mean official 20 Hz Frame F1 (vs. OmniPianist 0.550 zero-shot; 12/16 pieces ≥ 0.80), **0.956** mean ±50ms Onset F1 (3 pieces at 1.000), **0 omitted**, **4 strays** (12/16 pieces spotless). Legacy 11-piece suite (`--suite legacy`): 1,429 / 1,464 (**97.6%**), 0 omitted, 3 strays.
+**Total across all 16 pieces:** 2,192 / 2,205 notes (**99.4%**, **11/16** pieces at 100.0%), **0.815** mean strict finger-only 20 Hz Frame F1 (**0.831** with physical 1-DOF CC64 damper pedal; vs. OmniPianist 0.550 zero-shot; 12/16 pieces ≥ 0.80), **0.950** mean ±50ms Onset F1 (3 pieces at 1.000), **0 omitted**, **5 strays** (12/16 pieces spotless). Legacy 11-piece suite (`--suite legacy`): 1,429 / 1,464 (**97.6%**), 0 omitted, 3 strays.
 
 ### Full-Length (`--full`) Concert Marathon Stress Tests (`scripts/bench_full_length.py`)
 
 Un-windowed, end-to-end MuJoCo executions of entire multi-minute virtuoso concert works under full Earth gravity (`-9.81 m/s²`):
 
-| Piece (Full-Length) | Matched | Hit % | 20 Hz F1 | ±50ms F1 | Omitted | Strays | Median Lat |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Chopin Ballade No. 1 in G minor | 4,972/5,020 | **99.0%** | **0.796** | **0.944** | 0 | **0** | 5ms |
-| Chopin Winter Wind Op. 25/11 (storm) | 3,116/3,174 | **98.2%** | 0.710 | 0.860 | 0 | **0** | 18ms |
-| Liszt La Campanella (Paganini No. 3) | 4,010/4,155 | **96.5%** | 0.636 | 0.883 | 0 | 1 | 8ms |
-| Tchaikovsky/Pletnev Pas de Deux (3-staff) | 3,649/3,854 | **94.7%** | 0.663 | 0.877 | 0 | 1 | 7ms |
+| Piece (Full-Length) | Matched | Hit % | 20 Hz F1 (Finger) | CC64 F1 (Pedal) | ±50ms F1 | Omitted | Strays | Median Lat |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chopin Ballade No. 1 in G minor | 4,969/5,020 | **99.0%** | **0.797** | **0.825** | **0.942** | 0 | **0** | 5ms |
+| Chopin Winter Wind Op. 25/11 (storm) | 3,126/3,174 | **98.5%** | 0.711 | **0.720** | 0.863 | 0 | **0** | 17ms |
+| Liszt La Campanella (Paganini No. 3) | 4,009/4,155 | **96.5%** | 0.637 | 0.649 | 0.884 | 0 | 1 | 8ms |
+| Tchaikovsky/Pletnev Pas de Deux (3-staff) | 3,651/3,854 | **94.7%** | 0.665 | **0.737** | 0.878 | 0 | 1 | 7ms |
 
-**Full-length total across 4 concert marathons:** **15,747 / 16,203 notes (97.19%)**, **0.701** mean 20 Hz F1, **0.891** mean ±50ms F1, **0 omitted**, **2 strays total** across 16,203 concert notes.
+**Full-length total across 4 concert marathons:** **15,755 / 16,203 notes (97.24%)**, **0.703** mean finger-only 20 Hz F1 (**0.733** with physical CC64 damper pedal), **0.892** mean ±50ms F1, **0 omitted**, **2 strays total** across 16,203 concert notes.
 
 ### True 62-DOF Dual 7-DOF Arm + Articulated Shadow Hand Concert Benchmark (`python -m src.cli dual-arm`)
 

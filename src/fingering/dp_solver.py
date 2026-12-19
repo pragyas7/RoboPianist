@@ -183,6 +183,59 @@ def redistribute_two_staff_chords(
 
     shared_count += _try_share_from(rh, lh, bio_r, bio_l, busy_is_rh=True)
     shared_count += _try_share_from(lh, rh, bio_l, bio_r, busy_is_rh=False)
+
+    # Cross-staff sustained-bass accompaniment rescue (e.g., Moonlight Sonata / Clair de Lune):
+    # When LH is sustaining a low bass note/octave and a higher inner accompaniment note (>= E3)
+    # appears on staff=2 while RH is free and nearby, hand that inner note to RH so LH keeps
+    # holding the bass physically without dropping it!
+    lh.sort(key=lambda x: float(x.get("onset_sec", x.get("onset", 0.0))))
+    rh.sort(key=lambda x: float(x.get("onset_sec", x.get("onset", 0.0))))
+    active_lh_bass: List[Tuple[float, int]] = []  # (release_sec, max_bass_pitch)
+    kept_lh: List[Dict[str, Any]] = []
+    for ev in lh:
+        t = float(ev.get("onset_sec", ev.get("onset", 0.0)))
+        pitches = sorted({int(p) for p in (ev.get("pitches") or [])})
+        if not pitches:
+            kept_lh.append(ev)
+            continue
+        dur = max(
+            (float(n.get("duration_sec", n.get("duration", 0.25))) for n in (ev.get("notes") or [])),
+            default=0.25,
+        )
+        active_lh_bass = [(rel, bp) for rel, bp in active_lh_bass if rel > t + 0.20]
+        has_lower_bass_hold = any(bp <= min(pitches) - 5 for _, bp in active_lh_bass)
+        moved_cross = False
+        if (
+            has_lower_bass_hold
+            and len(pitches) <= 2
+            and min(pitches) >= 52
+            and dur <= 0.45
+            and _find_simultaneous(rh, t) is None
+            and _safe_for_helper(rh, t, pitches)
+        ):
+            prev_r, next_r = _neighbor_pitches(rh, t)
+            # Never stuff cross-staff notes into a rapid RH 16th-note storm (require >= 110ms gap!)
+            rh_has_room = (
+                (prev_r is None or (t - prev_r[0]) >= 0.11)
+                and (next_r is None or (next_r[0] - t) >= 0.11)
+            )
+            rh_refs = [sum(info[1]) / len(info[1]) for info in (prev_r, next_r) if info is not None]
+            mean_p = sum(pitches) / len(pitches)
+            if rh_has_room and rh_refs and all(abs(mean_p - rr) <= 13.0 for rr in rh_refs):
+                ev_r = dict(ev)
+                ev_r["staff"] = 1
+                if ev_r.get("notes"):
+                    ev_r["notes"] = [dict(n, staff=1) for n in ev_r["notes"]]
+                ev_r["shared_from_staff"] = 2
+                rh.append(ev_r)
+                shared_count += len(pitches)
+                moved_cross = True
+        if not moved_cross:
+            kept_lh.append(ev)
+            if dur >= 0.55 and min(pitches) <= 52:
+                active_lh_bass.append((t + dur, max(pitches)))
+
+    lh = kept_lh
     rh.sort(key=lambda x: float(x.get("onset_sec", x.get("onset", 0.0))))
     lh.sort(key=lambda x: float(x.get("onset_sec", x.get("onset", 0.0))))
     return rh, lh, shared_count

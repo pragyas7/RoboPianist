@@ -135,13 +135,26 @@ def run_entry(
     lats = sorted((w - n.onset) for n, w in matched)
     med_ms = lats[len(lats) // 2] * 1000.0 if lats else 0.0
 
-    # Official RoboPianist 20 Hz Frame-wise F1 + strict ±50ms mir_eval Onset F1
+    # Official RoboPianist 20 Hz Frame-wise F1 (strict finger-only AND physical CC64 damper-pedal) + ±50ms Onset F1
+    planned_tuples = [(n.pitch, n.onset, n.release) for n in planned]
     f1m = compute_robopianist_f1(
-        [(n.pitch, n.onset, n.release) for n in planned],
+        planned_tuples,
         res.key_roll_20hz,
         res.strikes,
         fps=20.0,
         onset_tol=0.050,
+    )
+    f1_cc64 = compute_robopianist_f1(
+        planned_tuples,
+        res.sounding_roll_20hz if res.sounding_roll_20hz is not None else res.key_roll_20hz,
+        res.strikes,
+        fps=20.0,
+        onset_tol=0.050,
+    )
+    pedal_pct = (
+        100.0 * float(np.mean(res.pedal_roll_20hz))
+        if res.pedal_roll_20hz is not None and len(res.pedal_roll_20hz) > 0
+        else 0.0
     )
     elapsed = time.perf_counter() - t_wall
 
@@ -156,6 +169,10 @@ def run_entry(
         "frame_f1": f1m.frame_f1,
         "frame_precision": f1m.frame_precision,
         "frame_recall": f1m.frame_recall,
+        "sounding_f1": f1_cc64.frame_f1,
+        "sounding_precision": f1_cc64.frame_precision,
+        "sounding_recall": f1_cc64.frame_recall,
+        "pedal_pct": round(pedal_pct, 1),
         "onset_f1": f1m.onset_f1,
         "onset_mae_ms": f1m.onset_mae_ms,
         "omitted": len(omitted),
@@ -182,14 +199,14 @@ def main() -> None:
     selected = [e for e in suite if args.tier == "all" or e.tier == f"Tier {args.tier}"]
 
     print(
-        "| Tier | Piece | Matched | Hit % | 20Hz F1 | ±50ms F1 | Omitted | Strays | Med Lat |"
+        "| Tier | Piece | Matched | Hit % | 20Hz F1 | CC64 F1 | ±50ms F1 | Omitted | Strays | Med Lat |"
     )
-    print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     results = []
     totals = [0, 0, 0, 0]
     for entry in selected:
         if not os.path.exists(entry.score_path):
-            print(f"| {entry.tier} | {entry.title} | MISSING | - | - | - | - | - | - |")
+            print(f"| {entry.tier} | {entry.title} | MISSING | - | - | - | - | - | - | - |")
             continue
         r = run_entry(entry, full=args.full, model_path=args.model)
         results.append(r)
@@ -199,18 +216,20 @@ def main() -> None:
         totals[3] += r["strays"]
         print(
             f"| {r['tier']} | {r['title']} | {r['matched']}/{r['planned']} | "
-            f"{r['pct']:.1f}% | {r['frame_f1']:.3f} | {r['onset_f1']:.3f} | "
+            f"{r['pct']:.1f}% | {r['frame_f1']:.3f} | {r['sounding_f1']:.3f} | {r['onset_f1']:.3f} | "
             f"{r['omitted']} | {r['strays']} | {r['median_ms']:.0f}ms |",
             flush=True,
         )
 
     overall_hit = 100.0 * totals[0] / max(1, totals[1])
     mean_frame_f1 = float(np.mean([r["frame_f1"] for r in results])) if results else 0.0
+    mean_sounding_f1 = float(np.mean([r["sounding_f1"] for r in results])) if results else 0.0
     mean_onset_f1 = float(np.mean([r["onset_f1"] for r in results])) if results else 0.0
     print(
         f"\nTOTAL across {len(results)} pieces ({args.suite}): "
         f"{totals[0]}/{totals[1]} notes ({overall_hit:.1f}%), "
-        f"Mean 20Hz Frame F1={mean_frame_f1:.3f}, Mean ±50ms Onset F1={mean_onset_f1:.3f}, "
+        f"Mean 20Hz F1={mean_frame_f1:.3f}, Mean CC64 Sounding F1={mean_sounding_f1:.3f}, "
+        f"Mean ±50ms Onset F1={mean_onset_f1:.3f}, "
         f"omitted={totals[2]}, strays={totals[3]}"
     )
 
@@ -222,6 +241,7 @@ def main() -> None:
                     "suite": args.suite,
                     "overall_hit_pct": round(overall_hit, 2),
                     "mean_frame_f1_20hz": round(mean_frame_f1, 4),
+                    "mean_sounding_f1_20hz": round(mean_sounding_f1, 4),
                     "mean_onset_f1_50ms": round(mean_onset_f1, 4),
                     "total_matched": totals[0],
                     "total_planned": totals[1],

@@ -129,13 +129,14 @@ class DualArmWholeBodyController:
         self.rh_elbow_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "rh_elbow_site")
         self.lh_elbow_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "lh_elbow_site")
 
-        # All non-key robot DOFs (14 arm + 48 mounted Shadow Hand = 62 DOFs) for RNE gravity comp
-        key_dofs = {
+        # All non-piano robot DOFs (14 arm + 48 mounted Shadow Hand = 62 DOFs) for RNE gravity comp
+        piano_dofs = {
             int(self.model.jnt_dofadr[i])
             for i in range(self.model.njnt)
             if (mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, i) or "").startswith("k")
+            or (mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_JOINT, i) or "") == "sustain_pedal"
         }
-        self.robot_dofs = np.array([d for d in range(self.model.nv) if d not in key_dofs], dtype=int)
+        self.robot_dofs = np.array([d for d in range(self.model.nv) if d not in piano_dofs], dtype=int)
         self._jacp_r = np.zeros((3, self.model.nv))
         self._jacr_r = np.zeros((3, self.model.nv))
         self._jacp_l = np.zeros((3, self.model.nv))
