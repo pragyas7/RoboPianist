@@ -103,8 +103,8 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         finger_stiffness_gain: float = 1.35,
         scene_path: Optional[str] = None,
         randomize_physics: bool = False,
-        hold_reward: float = 0.5,
-        unintended_hold_penalty: float = 0.5,
+        hold_reward: float = 0.0,
+        unintended_hold_penalty: float = 0.0,
     ) -> None:
         if events is None and plan_path is not None:
             events = load_events(plan_path)
@@ -118,9 +118,10 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         self.finger_residual_rad = float(finger_residual_rad)
         self.finger_stiffness_gain = float(finger_stiffness_gain)
         self.randomize_physics = bool(randomize_physics)
-        # Dense frame-hold shaping: reward per fully-held 20 Hz frame-equivalent (50ms) of an
-        # intended key inside [onset, release], and the mirrored penalty for keys held outside
-        # any intended window (frame-F1 false positives).
+        # Optional dense frame-hold shaping (off by default): reward per fully-held 20 Hz
+        # frame-equivalent (50ms) of an intended key inside [onset, release], and the mirrored
+        # penalty for keys held outside any intended window (frame-F1 false positives). With the
+        # predictive-trigger FSM it no longer improves TD-MPC2 frame F1 (see README ablation).
         self.hold_reward = float(hold_reward)
         self.unintended_hold_penalty = float(unintended_hold_penalty)
         self.player = HandPlayer(model_path=scene_path)
