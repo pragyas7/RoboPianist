@@ -1,6 +1,8 @@
 # RoboPianist
 
-Bimanual Shadow Hands (left + right) on independent 6-DOF gantries play MusicXML scores in MuJoCo under full Earth gravity (`-9.81 m/s²`), from Bach minuets to Chopin Études and 3-staff Pletnev transcriptions.
+[![CI](https://github.com/pragyas7/RoboPianist/actions/workflows/ci.yml/badge.svg)](https://github.com/pragyas7/RoboPianist/actions/workflows/ci.yml)
+
+Bimanual Shadow Hands (left + right) on independent 6-DOF gantries and a true 62-DOF dual 7-DOF KUKA-arm + Shadow Hand robot play MusicXML & MIDI scores in MuJoCo under full Earth gravity (`-9.81 m/s²`), from Bach minuets to Chopin Études and 3-staff Pletnev transcriptions.
 
 ## End-to-End Pipeline
 
@@ -11,7 +13,7 @@ Bimanual Shadow Hands (left + right) on independent 6-DOF gantries play MusicXML
 2. **Kinematics-Grounded Bimanual Fingering (`src/fingering/`)**:
    - Joint 2-staff bimanual chord hand-sharing & cross-staff sustained-bass accompaniment rescue (`redistribute_two_staff_chords`), automatically rescuing unplayable wide-chord inner tones and handing cross-staff inner triplets (e.g., *Moonlight Sonata*) to a free nearby hand so the bass hand physically holds whole-measure octaves.
    - Bottom-to-top wide-chord and explicit `<arpeggiate/>` rolling (`expand_rolled_chords`).
-   - Cached Viterbi DP solver for right and left hands grounded in exact Shadow Hand kinematics and polyphonic `held_pitches` voice-leading (**97.3%** exact note agreement on the pedagogy benchmark, 100% biomechanical legality).
+   - Cached Viterbi DP solver for right and left hands grounded in exact Shadow Hand kinematics and polyphonic `held_pitches` voice-leading (**97.35%** exact note agreement on the canonical pedagogy suite, 100% biomechanical legality), plus an optional **Z₂-Canonical Neuro-Symbolic DP transition scorer (`src/fingering/neural_scorer.py`)** lifting held-out real human-pianist agreement on Chopin *Revolutionary Étude* from **39.6% → 47.7% (+8.1%)** with 9,761 parameters, and a complete **Nakamura PIG v1.2** multi-annotator evaluator (`M_gen`, `M_high`, `M_soft`, `M_rec`).
 3. **Modular MuJoCo Physics & Bimanual Control (`src/control/`, `assets/scene_shadow.xml`, `assets/scene_shadow_hinged.xml`, `assets/scene_dual_arm.xml`)**:
    - Clean 5-module control architecture: `src/control/ik.py` (damped-least-squares finger IK & retract poses), `src/control/gantry_planner.py` (Gauss-Seidel lookahead smoothing, polyphonic frame-locking & pedaling), `src/control/finger_fsm.py` (1 kHz per-finger strike/hold/release FSM, curled-knuckle flips & online Layer B lead adaptation), `src/control/safety_shield.py` (bimanual crossing hover & 1 kHz OSQP Layer A separation shield), and `src/control/player.py` (top-level orchestrator).
    - Full Earth gravity (`0 0 -9.81 m/s²`) with active RNE `qfrc_bias` gravity-compensation feedforward, 10 fingertip MuJoCo `<touch>` tactile sensors, **physical 1-DOF spring-loaded CC64 sustain-pedal actuator (`sustain_pedal` + `A_sustain_pedal`)** with score-aware damper-lift string latching (`sounding_roll_20hz` & measured pedal intervals for FluidSynth audio), double-escapement key re-triggering, and counterweighted key spring preloads—validated on prismatic keys (`scene_shadow.xml`), back-pivoted hinged piano levers (`scene_shadow_hinged.xml`, **204/204 = 100.0%** on Bach Minuet), and a **true 62-DOF dual-arm hardware scene** (`assets/scene_dual_arm.xml`: 2× 7-DOF KUKA-class arms + 2× articulated 24-DOF Shadow Hands, 55 actuators incl. CC64 sustain pedal, 10 touch sensors, physical RH↔LH palm boxes & same-hand inter-finger collision capsules) playing full concert pieces end-to-end via `DualArmConcertPlayer` (`src/control/dual_arm_ik.py`, 12-D SE(3) whole-body OSQP IK with wrist & elbow separation constraints: **781/785 = 99.49%**, **0.872** mean 20 Hz F1, **0.946** mean ±50ms Onset F1, **0** palm collisions, **0** joint limit violations).
@@ -26,45 +28,53 @@ Bimanual Shadow Hands (left + right) on independent 6-DOF gantries play MusicXML
    - **Zero-Shot Z₂ Mirror-Equivariant Flow Matching Transformer (`ActionChunkFlowTransformer`, `MirroredBimanualController`, `src/rl/flow_policy.py`)**: Exploits exact RH↔LH X-mirror equivariance (`0.0000` joint difference across all 22 Shadow Hand DOFs) so a single **1.08M-parameter** SDPA DiT AdaLN-Zero Transformer controls both hands in one batched MPS/CUDA ODE forward pass (`H=8` @ 40 Hz, anchor-consistent world-space chunk decoding, causal-confusion-free 109-D score-lookahead + tactile/regime input, online MuJoCo DAgger). Trained in **2.6 minutes** on Apple MPS GPU across **118,310 canonical frames (24.6 min, 19 training songs)** (`outputs/mirror_teacher_dataset.npz` → `outputs/flow_mirror_transformer.pt`), achieving **0.590 Mean Unseen Zero-Shot 20 Hz F1** across 3 completely unseen songs (**0.833** on unseen *Official Twinkle*, **0.921** in-dist on *Bach Minuet*) — surpassing OmniPianist's published `0.550` zero-shot average. Pure-NumPy `ConditionalFlowMatchingPolicy` preserved for zero-torch environments.
    - **Tactile-Feedback Context-Conditioned TD-MPC2 (`TDMPC2WorldModel`, `TDMPC2Planner`, `src/rl/world_model.py`)**: **1.18M-parameter** SimNorm encoder + **piece-invariant online tactile/proprioceptive System-ID context encoder** `c = g_theta({phys_obs, a, r, tactile})` + Test-Time Latent Context Adaptation (TTCA) + multi-step latent dynamics + Two-Hot SymLog distributional reward & 5-head CQL-regularized Q-ensemble + 10-D fingertip tactile force prediction head + calibrated-anchor trust-region MPPI planner. Pretrained across 60 multi-piece DR episodes and adapts online in **6 physical rollouts** with **zero hardcoded drift sign**, recovering **`0/44 → 43/44` (`97.7%`, `0` strays, `20 Hz F1 = 0.338`)** under `+65%` stiff / `-45%` gain / `+7.0mm` drift, **`8/44 → 38/44` (`0` strays)** on unseen opposite `-7.5mm` drift + `2.0×` damping, and **`18/32 → 32/32` (`100.0%`, `20 Hz F1 = 0.922`)** on unseen *Official Twinkle*.
 
-## Quick Start (Unified CLI)
+## Installation & Quick Start (Unified `robopianist` CLI)
+
+Install editable (`pyproject.toml`) to get the `robopianist` CLI without needing `PYTHONPATH=.`:
 
 ```bash
-source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[torch]"          # add .[demo] for optional Gradio UI (built-in HTTP UI needs no extras)
+robopianist --help
+
+# 0. Launch the interactive web studio (drop any .mxl/.mid -> 3D MuJoCo video + 20 Hz F1 report):
+robopianist demo --port 7860
 
 # 1. Build a bimanual plan (with 2-staff sharing & rolled chords) from MusicXML:
-PYTHONPATH=. python -m src.cli plan \
+robopianist plan \
   data/raw/bach-minuet-in-g-major-bwv-anh-114.mxl \
   --out data/processed/bach_plan.json --roll-chords
 
 # 2. Headless confirmation + stereo concert-grand WAV export:
-PYTHONPATH=. python -m src.cli confirm data/processed/burgmuller.json --hands both
+robopianist confirm data/processed/burgmuller.json --hands both
 
 # 3. Render offscreen 3D demo video (.mp4 with synced audio or .webp) with live 88-key HUD:
-PYTHONPATH=. python -m src.cli render \
+robopianist render \
   data/processed/bach_plan.json --hands both --out outputs/bach_bimanual_demo.mp4
 #    Or render on the full 62-DOF dual 7-DOF KUKA arm + Shadow Hand robot:
-PYTHONPATH=. python -m src.cli render \
+robopianist render \
   data/processed/bach_plan.json --hands both --dual-arm --out outputs/concert_dual_arm_bach.mp4
 
 # 4. Run the 16-piece Conservatory + Official RoboPianist 20 Hz F1 benchmark (or 62-DOF dual-arm suite):
-PYTHONPATH=. python -m src.cli bench --suite conservatory --tier all --json-out outputs/conservatory_bench.json
-PYTHONPATH=. python -m src.cli dual-arm --json-out outputs/dual_arm_bench.json
+robopianist bench --suite conservatory --tier all --json-out outputs/conservatory_bench.json
+robopianist dual-arm --json-out outputs/dual_arm_bench.json
 
-# 5. Run quantitative fingering evaluation (built-in suite + optional --pig-dir):
-PYTHONPATH=. python -m src.cli eval
+# 5. Run quantitative fingering evaluation & train Z2 Neuro-Symbolic DP scorer (pedagogy, MusicXML & PIG v1.2):
+robopianist eval --extended --mxl-dir data/raw
+robopianist train-fingering --mxl-dir data/raw --out outputs/neural_fingering.pt
 
 # 6. Train a residual RL policy (pure NumPy ES, or --backend sb3):
-PYTHONPATH=. python -m src.cli train-rl --iters 6 --pop 4 --out outputs/residual_policy.npz
+robopianist train-rl --iters 6 --pop 4 --out outputs/residual_policy.npz
 
 # 7. Generate 118k-frame Z2 mirror-equivariant 40Hz dataset, train zero-shot Flow Transformer + DAgger & TD-MPC2 (MPS/CUDA/CPU):
-PYTHONPATH=. python -m src.cli dataset --mode mirror --all-builtin --full --max-sec 75 --hz 40 --workers 6 --out outputs/mirror_teacher_dataset.npz
-PYTHONPATH=. python -m src.cli train-flow --dataset outputs/mirror_teacher_dataset.npz --backend torch --dagger-rounds 1 --out outputs/flow_mirror_transformer.pt
-PYTHONPATH=. python -m src.cli bench-wm --backend torch --multi-piece --unseen-suite --rollouts 6 --out outputs/tdmpc2_world_model.pt
+robopianist dataset --mode mirror --all-builtin --full --max-sec 75 --hz 40 --workers 6 --out outputs/mirror_teacher_dataset.npz
+robopianist train-flow --dataset outputs/mirror_teacher_dataset.npz --backend torch --dagger-rounds 1 --out outputs/flow_mirror_transformer.pt
+robopianist bench-wm --backend torch --multi-piece --unseen-suite --rollouts 6 --out outputs/tdmpc2_world_model.pt
 
 # 8. Run full-length (--full) concert marathon stress tests, tune DP costs & build HTML showcase:
-PYTHONPATH=. python scripts/bench_full_length.py --json-out outputs/full_length_bench.json
-PYTHONPATH=. python -m src.cli tune-dp --trials 25
-PYTHONPATH=. python -m src.cli showcase --out outputs/showcase.html
+python scripts/bench_full_length.py --json-out outputs/full_length_bench.json
+robopianist tune-dp --trials 25
+robopianist showcase --out outputs/showcase.html
 
 # 9. Watch live interactive MuJoCo playback (macOS requires mjpython):
 mjpython -m tests.sim_loop data/processed/burgmuller.json --hands both
@@ -169,13 +179,23 @@ Using `BimanualPianoResidualEnv`'s 134-D tactile/proprioceptive observations (10
 | Asymmetric RH `+7.0mm` / LH `-6.5mm` + `1.5×` Damp (*Unseen Bach Minuet*) | 10/21 | **15/21 (71.4%)** | **0** | 0.738 | 0.514 |
 | **Unseen Piece: Official Twinkle** (`+70%` Stiff, `-50%` Gain, `1.8×` Damp, `+6.5mm`) | 18/32 | **32/32 (100.0%)** | **0** | 0.674 | **0.922** |
 
-### Quantitative Fingering Evaluation (`python -m src.cli eval` & `tune-dp`)
+### Quantitative Fingering Evaluation & Neuro-Symbolic DP (`robopianist eval` & `train-fingering`)
 
-- **110 / 113 (97.35%)** exact note agreement across 12 canonical RH & LH scales, arpeggios, Hanon, Bach Minuet, and polyphonic chord passages (**100.0%** biomechanical legality, **0.00%** thumb-on-black).
-- **Nakamura PIG Dataset (150 pieces):** download requires academic registration at `https://beam.kisarazu.ac.jp/saito/research/PianoFingeringDataset/register.php`. Once extracted locally, run:
+- **Core Pedagogy Suite (12 canonical passages):** **110 / 113 (97.35%)** exact note agreement across RH & LH scales, arpeggios, Hanon, Bach Minuet, and polyphonic triads (**100.0%** biomechanical legality, **0.00%** thumb-on-black). Extended 20-passage conservatory suite (`--extended`): **168 / 205 (81.95%)**, **100.0%** legal.
+- **Real Published Human-Pianist MusicXML `<fingering>` Held-Out 30% Benchmark (`robopianist train-fingering --mxl-dir data/raw`):**
+  Trained on `379` real published human-pianist `<fingering>` annotations embedded in `data/raw/*.mxl` (strict chronological 70/30 train-prefix / unseen-suffix split, 9,761-parameter Z₂ hand-canonical `NeuralTransitionScorer` blended inside `DPSolver` with hard `BiomechanicalHand` legality):
+
+| Unseen Held-Out 30% Score Suffix | Symbolic Biomechanical DP | Neuro-Symbolic Z₂ DP (Ours) | Delta | Legality |
+| --- | ---: | ---: | ---: | ---: |
+| Chopin *Revolutionary Étude* Op. 10/12 (LH held-out 30%) | 42/102 (41.2%) | **51/102 (50.0%)** | **+8.8%** | 98.2% |
+| Chopin *Revolutionary Étude* Op. 10/12 (RH held-out 30%) | 2/9 (22.2%) | **2/9 (22.2%)** | +0.0% | 77.7% |
+| **Total Real Human-Pianist Held-Out** | **44/111 (39.6%)** | **53/111 (47.7%)** | **+8.1%** | — |
+
+- **Official Nakamura PIG v1.2 Multi-Annotator Benchmark (`M_gen`, `M_high`, `M_soft`, `M_rec`):** download of the 150-piece dataset requires nonprofit academic registration at `https://beam.kisarazu.ac.jp/saito/research/PianoFingeringDataset/register.php`. Once extracted locally, run full multi-annotator evaluation & 80/20 piece-disjoint Neuro-Symbolic DP training against published baselines (Nakamura FHMM, DeepFingering BiLSTM, ArGNN):
   ```bash
-  PYTHONPATH=. python -m src.cli eval --pig-dir /path/to/PianoFingeringDataset_v1.2
-  PYTHONPATH=. python -m src.cli tune-dp --pig-dir /path/to/PianoFingeringDataset_v1.2 --trials 40
+  robopianist eval --pig-dir /path/to/PianoFingeringDataset_v1.2
+  robopianist train-fingering --pig-dir /path/to/PianoFingeringDataset_v1.2 --out outputs/neural_fingering_pig.pt
+  robopianist tune-dp --pig-dir /path/to/PianoFingeringDataset_v1.2 --trials 40
   ```
 
 ## Residual RL Usage
@@ -189,12 +209,14 @@ obs, info = env.reset(seed=0)
 obs, reward, terminated, truncated, info = env.step(np.zeros(env.ACT_DIM, dtype=np.float32))
 ```
 
-## Tests
+## Tests & CI
+
+GitHub Actions CI (`.github/workflows/ci.yml`) runs all 4 test suites + `robopianist --help` on Python 3.10 & 3.11 under headless OSMesa MuJoCo on every push/PR to `main`. Run locally (no `PYTHONPATH=.` required after `pip install -e .`):
 
 ```bash
 source .venv/bin/activate
-PYTHONPATH=. python tests/test_fingering.py
-PYTHONPATH=. python tests/test_play.py
-PYTHONPATH=. python tests/test_integration.py
-PYTHONPATH=. python tests/test_part3_4_5.py
+python tests/test_fingering.py
+python tests/test_play.py
+python tests/test_integration.py
+python tests/test_part3_4_5.py
 ```

@@ -63,8 +63,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--full", action="store_true", help="Run full-length pieces instead of excerpts.")
     p_bench.add_argument("--json-out", default=None, help="Optional JSON output path.")
 
-    p_eval = sub.add_parser("eval", help="Run quantitative fingering accuracy evaluation.")
-    p_eval.add_argument("--pig-dir", default=None, help="Optional directory of Nakamura PIG dataset .txt files.")
+    p_eval = sub.add_parser("eval", help="Run quantitative fingering accuracy evaluation (pedagogy, MusicXML & PIG v1.2).")
+    p_eval.add_argument("--pig-dir", default=None, help="Optional directory of Nakamura PIG v1.2 dataset .txt files.")
+    p_eval.add_argument("--mxl-dir", default=None, help="Optional directory of MusicXML scores with human <fingering> tags.")
+    p_eval.add_argument("--neural-model", default=None, help="Optional NeuralTransitionScorer checkpoint (.pt/.npz).")
+    p_eval.add_argument("--neural-weight", type=float, default=0.85)
+    p_eval.add_argument("--extended", action="store_true", help="Include extended 20-passage conservatory suite.")
+
+    p_nf = sub.add_parser("train-fingering", help="Train & benchmark Z2 Neuro-Symbolic DP fingering transition scorer.")
+    p_nf.add_argument("--pig-dir", default=None, help="Optional Nakamura PIG v1.2 directory (80/20 piece-disjoint split).")
+    p_nf.add_argument("--mxl-dir", default="data/raw", help="Directory of MusicXML scores with human <fingering> tags.")
+    p_nf.add_argument("--epochs", type=int, default=45)
+    p_nf.add_argument("--lr", type=float, default=2e-3)
+    p_nf.add_argument("--weight", type=float, default=0.85)
+    p_nf.add_argument("--out", default="outputs/neural_fingering.pt")
+    p_nf.add_argument("--json-out", default="outputs/fingering_bench.json")
 
     p_train = sub.add_parser("train-rl", help="Train a residual RL policy on BimanualPianoResidualEnv.")
     p_train.add_argument("--mxl", default="data/raw/chopin-etude-op10-no12-in-c-minor-revolutionary.mxl")
@@ -79,6 +92,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_show = sub.add_parser("showcase", help="Generate interactive HTML concert showcase gallery.")
     p_show.add_argument("--out", default="outputs/showcase.html")
+
+    p_demo = sub.add_parser("demo", help="Launch interactive web studio (drop .mxl/.mid -> 3D video + 20 Hz F1).")
+    p_demo.add_argument("--host", default="127.0.0.1")
+    p_demo.add_argument("--port", type=int, default=7860)
+    p_demo.add_argument("--backend", choices=("auto", "gradio", "http"), default="auto")
+    p_demo.add_argument("--share", action="store_true", help="Enable public Gradio share link.")
 
     p_ds = sub.add_parser("dataset", help="Generate RP1M-style multi-song trajectories via zero-shot kinematic teacher.")
     p_ds.add_argument("--mode", choices=("mirror", "bimanual"), default="mirror")
@@ -181,9 +200,36 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "eval":
         from scripts.eval_fingering import main as eval_main
 
-        eval_argv = (["--pig-dir", args.pig_dir] if args.pig_dir else [])
+        eval_argv: List[str] = []
+        if args.pig_dir:
+            eval_argv.extend(["--pig-dir", args.pig_dir])
+        if args.mxl_dir:
+            eval_argv.extend(["--mxl-dir", args.mxl_dir])
+        if args.neural_model:
+            eval_argv.extend(["--neural-model", args.neural_model, "--neural-weight", str(args.neural_weight)])
+        if args.extended:
+            eval_argv.append("--extended")
         sys.argv = ["eval_fingering.py"] + eval_argv
         eval_main()
+        return 0
+
+    if args.command == "train-fingering":
+        from scripts.train_neural_fingering import main as nf_main
+
+        nf_argv = [
+            "train_neural_fingering.py",
+            "--epochs", str(args.epochs),
+            "--lr", str(args.lr),
+            "--weight", str(args.weight),
+            "--out", args.out,
+            "--json-out", args.json_out,
+        ]
+        if args.pig_dir:
+            nf_argv.extend(["--pig-dir", args.pig_dir])
+        if args.mxl_dir:
+            nf_argv.extend(["--mxl-dir", args.mxl_dir])
+        sys.argv = nf_argv
+        nf_main()
         return 0
 
     if args.command == "train-rl":
@@ -203,6 +249,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         from scripts.build_showcase import build_showcase
 
         build_showcase(args.out)
+        return 0
+
+    if args.command == "demo":
+        from scripts.app_demo import main as demo_main
+
+        demo_argv = ["--host", args.host, "--port", str(args.port), "--backend", args.backend]
+        if args.share:
+            demo_argv.append("--share")
+        demo_main(demo_argv)
         return 0
 
     if args.command == "dataset":

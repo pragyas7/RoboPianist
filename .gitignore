@@ -1,6 +1,9 @@
 .venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
+build/
+dist/
 .DS_Store
 .claude/
 third_party/mujoco_menagerie/

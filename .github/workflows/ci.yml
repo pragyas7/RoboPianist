@@ -1,40 +1,60 @@
-name: RoboPianist CI
+name: CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11"]
 
-      - name: Set up Python 3.11
+    env:
+      MUJOCO_GL: osmesa
+      PYOPENGL_PLATFORM: osmesa
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install headless OpenGL / OSMesa and FFmpeg libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libosmesa6 libgl1 libglfw3 ffmpeg
+
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
+          cache: pip
 
-      - name: Install dependencies
+      - name: Install RoboPianist (editable + CPU PyTorch)
         run: |
-          python -m pip install --upgrade pip
-          pip install -e . pytest
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install -e .
 
-      - name: Run Fingering, Integration, and Feature Tests
-        env:
-          PYTHONPATH: .
-          MUJOCO_GL: osmesa
-        run: |
-          python tests/test_fingering.py
-          python tests/test_integration.py
-          python -m src.cli eval
-          python tests/test_part3_4_5.py
+      - name: Verify robopianist CLI entry point
+        run: robopianist --help
 
-      - name: Run MuJoCo Shadow Hand Physics Play Tests
-        env:
-          PYTHONPATH: .
-          MUJOCO_GL: osmesa
-        run: |
-          python tests/test_play.py
+      - name: Run Fingering tests
+        run: python tests/test_fingering.py
+
+      - name: Run Physics Play tests
+        run: python tests/test_play.py
+
+      - name: Run Integration tests
+        run: python tests/test_integration.py
+
+      - name: Run Parts 3/4/5, 62-DOF Dual-Arm, Flow, TD-MPC2 & PIG/Neuro-Symbolic tests
+        run: python tests/test_part3_4_5.py

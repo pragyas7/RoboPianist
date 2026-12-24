@@ -180,7 +180,8 @@ def render_plan_video(
     max_seconds: Optional[float] = None,
     window: Optional[Tuple[float, float]] = None,
     dual_arm: bool = False,
-) -> Dict[str, str]:
+    compute_metrics: bool = False,
+) -> Dict[str, object]:
     events, explicit_pedal = _load_or_plan_events(plan_path, window=window)
     if max_seconds is not None:
         events = [e for e in events if float(e.get("onset_sec", e.get("onset", 0.0))) <= max_seconds]
@@ -369,7 +370,39 @@ def render_plan_video(
                 f"  Install ffmpeg (`brew install ffmpeg`) to export synced MP4 directly."
             )
 
-    print(f"[render_video] Rendered {len(frames)} frames ({result.duration:.2f}s) -> {outputs}")
+    if compute_metrics:
+        from scripts.confirm_play import _match, _planned_notes
+        from src.eval.metrics import compute_robopianist_f1
+
+        planned, omitted = _planned_notes(events, hands=hands)
+        matched, missed, _ = _match(planned, result.strikes)
+        ref_triples = [(n.pitch, n.onset, n.release) for n in planned]
+        f1_finger = compute_robopianist_f1(ref_triples, result.key_roll_20hz, result.strikes, fps=20.0, onset_tol=0.050)
+        f1_pedal = (
+            compute_robopianist_f1(ref_triples, result.sounding_roll_20hz, result.strikes, fps=20.0, onset_tol=0.050)
+            if result.sounding_roll_20hz is not None
+            else f1_finger
+        )
+        lats_ms = [1000.0 * (s_t - n.onset) for n, s_t in matched]
+        n_ev = len(events)
+        n_legal = sum(1 for e in events if all(f is not None for f in (e.get("fingering") or [])))
+        outputs["metrics"] = {
+            "matched": len(matched),
+            "planned": len(planned),
+            "omitted": len(omitted),
+            "hit_pct": round(100.0 * len(matched) / max(1, len(planned)), 2),
+            "frame_f1_20hz": round(float(f1_finger.frame_f1), 4),
+            "pedal_f1_20hz": round(float(f1_pedal.frame_f1), 4),
+            "onset_f1_50ms": round(float(f1_finger.onset_f1), 4),
+            "strays": len(result.strays),
+            "median_latency_ms": round(float(np.median(lats_ms)), 1) if lats_ms else 0.0,
+            "hand_collisions": int(result.hand_collisions),
+            "fingering_legal_pct": round(100.0 * n_legal / max(1, n_ev), 1),
+            "duration_sec": round(float(result.duration), 2),
+            "robot_mode": "62-DOF Dual-Arm + Shadow Hands" if dual_arm else "Gantry Bimanual Shadow Hands",
+        }
+
+    print(f"[render_video] Rendered {len(frames)} frames ({result.duration:.2f}s) -> {outputs['video']}")
     return outputs
 
 

@@ -109,7 +109,9 @@ def test_part5_cli_and_residual_rl_env():
         ["confirm", "out.json", "--hands", "both"],
         ["render", "out.json", "--out", "out.webp", "--fps", "24"],
         ["bench", "--tier", "3"],
-        ["eval"],
+        ["eval", "--extended"],
+        ["train-fingering", "--epochs", "10"],
+        ["demo", "--port", "7860", "--backend", "http"],
     ]:
         ns = parser.parse_args(argv)
         assert ns.command == argv[0]
@@ -404,6 +406,80 @@ def test_benchmark_rigor_flow_and_world_model():
             )
 
 
+def test_pig_metrics_neuro_symbolic_and_demo():
+    from scripts.app_demo import _render_html_page, available_examples, run_concert_demo
+    from scripts.eval_fingering import _builtin_suite, evaluate_pig_corpus, load_musicxml_fingerings
+    from src.eval.metrics import compute_pig_multi_annotator_metrics
+    from src.fingering.dp_solver import DPSolver
+    from src.fingering.neural_scorer import NeuralTransitionScorer
+
+    # 1. Exact Nakamura PIG v1.2 multi-annotator metrics (M_gen, M_high, M_soft, M_rec)
+    #    Annotator 1 agrees on [0,1], Annotator 2 agrees on [2,3] -> 1 switch => M_rec = (4-1)/4 = 0.75
+    pred = [1, 2, 3, 4]
+    gts = [[1, 2, 5, 5], [5, 5, 3, 4]]
+    pm = compute_pig_multi_annotator_metrics(pred, gts)
+    assert pm.num_notes == 4 and pm.num_annotators == 2
+    assert abs(pm.m_gen - 0.50) < 1e-6
+    assert abs(pm.m_high - 0.50) < 1e-6
+    assert abs(pm.m_soft - 1.00) < 1e-6
+    assert abs(pm.m_rec - 0.75) < 1e-6
+
+    # 2. Synthetic PIG directory multi-annotator corpus loader & evaluator (8-note C major scale)
+    with tempfile.TemporaryDirectory() as td:
+        scale_names = ["C4", "D4", "E4", "F4", "G4", "A4", "B4", "C5"]
+        for ann_idx, fgs in ((1, [1, 2, 3, 1, 2, 3, 4, 5]), (2, [1, 2, 3, 4, 1, 2, 3, 4])):
+            lines = []
+            for k, (midi_name, fg) in enumerate(zip(scale_names, fgs)):
+                lines.append(f"{k}\t{k * 0.25:.3f}\t{(k + 1) * 0.25:.3f}\t{midi_name}\t80\t80\t0\t{fg}")
+            with open(os.path.join(td, f"001-{ann_idx}_fingering.txt"), "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        pig_res = evaluate_pig_corpus(td)
+        assert pig_res["num_pieces"] == 1 and pig_res["num_files"] == 2
+        assert pig_res["total_notes"] == 8 and pig_res["m_high"] == 100.0 and pig_res["m_soft"] == 100.0
+        assert pig_res["m_rec"] == 100.0 and pig_res["legal_pct"] == 100.0
+
+    # 3. MusicXML real human <fingering> extractor on Revolutionary Etude
+    rev_path = "data/raw/chopin-etude-op10-no12-in-c-minor-revolutionary.mxl"
+    if os.path.exists(rev_path):
+        rh_e, lh_e, n_ann = load_musicxml_fingerings(rev_path)
+        assert n_ann >= 300 and len(lh_e) > 200 and len(rh_e) > 50
+
+    # 4. Z2-canonical NeuralTransitionScorer train/save/load + DPSolver integration
+    passages = _builtin_suite(extended=False)[:4]
+    train_seqs = [
+        (
+            p.hand,
+            [
+                {"onset_sec": round(i * p.dt, 4), "staff": 1 if p.hand == "right" else 2, "pitches": list(ps), "fingering": list(fs)}
+                for i, (ps, fs) in enumerate(zip(p.pitches, p.fingering))
+            ],
+        )
+        for p in passages
+    ]
+    scorer = NeuralTransitionScorer(hidden1=32, hidden2=24, seed=0)
+    fit_st = scorer.fit_sequences(train_seqs, epochs=12, lr=5e-3)
+    assert fit_st["num_examples"] >= 20
+    with tempfile.TemporaryDirectory() as td:
+        ckpt = os.path.join(td, "nf.pt")
+        scorer.save(ckpt)
+        scorer2 = NeuralTransitionScorer.load(ckpt)
+        solver = DPSolver(hand="right", neural_scorer=scorer2, neural_weight=0.5)
+        res_fg = solver.solve(train_seqs[0][1])
+        assert len(res_fg) == len(train_seqs[0][1]) and all(all(f is not None for f in fg) for fg in res_fg)
+
+    # 5. Interactive Web Demo helper + HTML rendering + short end-to-end render smoke test
+    ex = available_examples()
+    assert len(ex) >= 1
+    page = _render_html_page(ex)
+    assert "RoboPianist" in page and "/api/run_upload" in page
+    with tempfile.TemporaryDirectory() as td:
+        twinkle = "data/raw/robopianist_twinkle.mid"
+        if os.path.exists(twinkle):
+            demo_out = run_concert_demo(twinkle, hands="both", dual_arm=False, max_seconds=2.5, fps=12, width=320, height=180, out_dir=td)
+            assert os.path.isfile(demo_out["video"]) and os.path.isfile(demo_out["wav"])
+            assert demo_out["metrics"]["planned"] >= 2 and demo_out["metrics"]["matched"] >= 2
+
+
 if __name__ == "__main__":
     test_part3_musicality_and_midi()
     print("Part 3 tests PASSED")
@@ -415,4 +491,6 @@ if __name__ == "__main__":
     print("Advanced tracks (RL policy, MIDI, hinged keys, dual 7-DOF arm IK) PASSED")
     test_benchmark_rigor_flow_and_world_model()
     print("Benchmark rigor (20Hz F1 + tactile), OT-CFM Flow & World-Model MPC PASSED")
+    test_pig_metrics_neuro_symbolic_and_demo()
+    print("PIG v1.2 metrics, Z2 Neuro-Symbolic DP & Interactive Web Demo PASSED")
     print("\nALL PART 3/4/5 & ADVANCED TRACK TESTS PASSED")
