@@ -572,14 +572,17 @@ class ActionChunkFlowTransformer:
         obs_val: Optional[np.ndarray] = None,
         act_val: Optional[np.ndarray] = None,
         resume: bool = False,
+        streaming: Optional[bool] = None,
+        max_device_chunks: int = 200_000,
         log_every: int = 0,
         seed: int = 42,
     ) -> Dict[str, float]:
         """Train Action-Chunking Flow Transformer with OT-CFM on MPS/CUDA/CPU.
 
         Supports state-noise augmentation (`obs_noise_std`), gantry-weighted CFM loss,
-        unseen-song validation tracking (restoring best-val EMA weights), and `resume=True`
-        for online DAgger fine-tuning.
+        unseen-song validation tracking (restoring best-val EMA weights), `resume=True`
+        for online DAgger fine-tuning, and automatic host-to-device mini-batch streaming
+        (`streaming=True` or `N > max_device_chunks`) for GiantMIDI-scale datasets without GPU OOM.
         """
         torch.manual_seed(seed)
         if act.ndim == 2:
@@ -590,15 +593,31 @@ class ActionChunkFlowTransformer:
 
         if not resume:
             self.fit_normalizers(obs_c, act_c)
-        obs_t = torch.from_numpy(((obs_c - self.obs_mean) / self.obs_std).astype(np.float32)).to(self.device)
-        act_t = torch.from_numpy(((act_c - self.act_mean) / self.act_std).astype(np.float32)).to(self.device)
+
+        n = len(obs_c)
+        use_streaming = (n > int(max_device_chunks)) if streaming is None else bool(streaming)
+        obs_mean_t = torch.from_numpy(self.obs_mean).to(self.device)
+        obs_std_t = torch.from_numpy(self.obs_std).to(self.device)
+        act_mean_t = torch.from_numpy(self.act_mean).to(self.device)
+        act_std_t = torch.from_numpy(self.act_std).to(self.device)
+
+        if use_streaming:
+            obs_t = torch.from_numpy(obs_c)  # host CPU tensor (zero copy)
+            act_t = torch.from_numpy(act_c)
+        else:
+            obs_t = torch.from_numpy(((obs_c - self.obs_mean) / self.obs_std).astype(np.float32)).to(self.device)
+            act_t = torch.from_numpy(((act_c - self.act_mean) / self.act_std).astype(np.float32)).to(self.device)
 
         has_val = obs_val is not None and act_val is not None and len(obs_val) > 0
         if has_val:
             ov = np.asarray(obs_val, dtype=np.float32)
             av = np.asarray(act_val, dtype=np.float32)
-            obs_vt = torch.from_numpy(((ov - self.obs_mean) / self.obs_std).astype(np.float32)).to(self.device)
-            act_vt = torch.from_numpy(((av - self.act_mean) / self.act_std).astype(np.float32)).to(self.device)
+            if use_streaming:
+                obs_vt = torch.from_numpy(ov)
+                act_vt = torch.from_numpy(av)
+            else:
+                obs_vt = torch.from_numpy(((ov - self.obs_mean) / self.obs_std).astype(np.float32)).to(self.device)
+                act_vt = torch.from_numpy(((av - self.act_mean) / self.act_std).astype(np.float32)).to(self.device)
 
         # Near-horizon emphasis + higher precision weight on gantry (tx, ty, tz)
         h_weights = torch.exp(
@@ -617,7 +636,6 @@ class ActionChunkFlowTransformer:
         optimizer = torch.optim.AdamW(self.net.parameters(), lr=lr, weight_decay=weight_decay)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs), eta_min=lr * 0.05)
 
-        n = obs_t.shape[0]
         first_loss = 0.0
         last_loss = 0.0
         best_val = float("inf")
@@ -626,17 +644,21 @@ class ActionChunkFlowTransformer:
 
         ema_step = 0
         for ep in range(1, epochs + 1):
-            perm = torch.randperm(n).to(self.device)
+            perm = torch.randperm(n) if use_streaming else torch.randperm(n).to(self.device)
             ep_loss_t = torch.tensor(0.0, device=self.device)
             n_batches = 0
             cur_ema = ema_decay if (ep > 5 or resume) else 0.90
             cur_ema4 = cur_ema ** 4
             for start in range(0, n, batch_size):
                 idx = perm[start : start + batch_size]
-                ob = obs_t[idx]
+                if use_streaming:
+                    ob = (obs_t[idx].to(self.device, non_blocking=True) - obs_mean_t) / obs_std_t
+                    a1 = (act_t[idx].to(self.device, non_blocking=True) - act_mean_t) / act_std_t
+                else:
+                    ob = obs_t[idx]
+                    a1 = act_t[idx]
                 if obs_noise_std > 0.0:
                     ob = ob + torch.randn_like(ob) * obs_noise_std
-                a1 = act_t[idx]
                 bs = ob.shape[0]
 
                 a0 = torch.randn_like(a1)
@@ -674,8 +696,12 @@ class ActionChunkFlowTransformer:
                     v_loss_t = torch.tensor(0.0, device=self.device)
                     v_nb = 0
                     for vs in range(0, len(obs_vt), batch_size):
-                        vob = obs_vt[vs : vs + batch_size]
-                        va1 = act_vt[vs : vs + batch_size]
+                        if use_streaming:
+                            vob = (obs_vt[vs : vs + batch_size].to(self.device, non_blocking=True) - obs_mean_t) / obs_std_t
+                            va1 = (act_vt[vs : vs + batch_size].to(self.device, non_blocking=True) - act_mean_t) / act_std_t
+                        else:
+                            vob = obs_vt[vs : vs + batch_size]
+                            va1 = act_vt[vs : vs + batch_size]
                         vbs = vob.shape[0]
                         va0 = torch.randn(va1.shape, generator=v_gen).to(self.device)
                         vtau = torch.sigmoid(torch.randn((vbs,), generator=v_gen) * 0.85).to(self.device)
@@ -707,6 +733,7 @@ class ActionChunkFlowTransformer:
             "epochs": float(epochs),
             "num_chunks": float(n),
             "num_params": float(self.num_parameters),
+            "streaming": float(use_streaming),
         }
         if has_val:
             out_stats["best_val_loss"] = best_val

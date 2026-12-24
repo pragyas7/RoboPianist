@@ -555,6 +555,113 @@ def test_b2_hinged_dualarm_and_b3_dynamics_teleop():
     assert t_res.notes_hit == 3 and t_res.hit_pct == 100.0, t_res
 
 
+def test_audit_upgrades():
+    import json
+    import queue
+    import threading
+    from src.assets_cli import check_assets, main as assets_main
+    from src.control.dual_arm_ik import DualArmConcertPlayer
+    from src.control.midi_teleop import StreamingPianoTeleop, TeleopEvent
+    from src.eval.metrics import compute_pig_multi_annotator_metrics
+    from src.fingering.constraints import BiomechanicalHand
+    from src.ingest.parse_musicxml import _diatonic_upper_neighbor, extract_pedal_marks, parse_score
+    from src.render.export_pdf import plot_plan_to_pdf
+    from src.rl.flow_policy import HAS_TORCH, ActionChunkFlowTransformer
+    from src.rl.world_model import TDMPC2WorldModel
+
+    # 1. Direct MIDI CC64 pedal extraction + key-signature-aware diatonic trills
+    twinkle = "data/raw/repertoire/robopianist_twinkle_rousseau.mid"
+    if os.path.exists(twinkle):
+        sc = parse_score(twinkle)
+        peds = extract_pedal_marks(sc, musicxml_path=twinkle)
+        assert len(peds) >= 8, f"Expected MIDI CC64 pedal intervals, got {len(peds)}"
+    assert _diatonic_upper_neighbor(64, 0.0, [(0.0, 0)]) == 65   # E -> F in C major
+    assert _diatonic_upper_neighbor(60, 0.0, [(0.0, 0)]) == 62   # C -> D in C major
+    assert _diatonic_upper_neighbor(62, 0.0, [(0.0, -3)]) == 63  # D -> Eb in C minor
+
+    # 2. Sparse-annotator M_rec excludes all-None annotators cleanly
+    pm_sparse = compute_pig_multi_annotator_metrics([1, 2, 3], [[1, 2, 3], [None, None, None]])
+    assert pm_sparse.num_annotators == 1 and pm_sparse.m_rec == 1.0
+
+    # 3. Exact thumb-Y coupling across [tx_lo, tx_hi]
+    bh = BiomechanicalHand("right")
+    iv = bh.feasible_gantry_x_interval([60, 64, 67], [1, 2, 4])
+    assert iv is not None and iv[0] <= iv[1]
+
+    # 4. Concurrent real-time run_live() teleop via background queue producer
+    teleop = StreamingPianoTeleop()
+    ev_q: "queue.Queue[TeleopEvent]" = queue.Queue()
+    stop_ev = threading.Event()
+
+    def _producer():
+        ev_q.put(TeleopEvent(0.20, "note_on", 60, 90))
+        ev_q.put(TeleopEvent(0.45, "note_off", 60, 0))
+        ev_q.put(TeleopEvent(0.50, "note_on", 64, 92))
+        ev_q.put(TeleopEvent(0.75, "note_off", 64, 0))
+
+    th = threading.Thread(target=_producer)
+    th.start()
+    th.join()
+    live_res = teleop.run_live(ev_q, stop_ev, max_seconds=1.2, viewer=False, realtime=False)
+    assert live_res.events_received == 4 and live_res.notes_hit == 2 and live_res.hit_pct == 100.0, live_res
+
+    # 5. 62-DOF Dual-Arm with hardware-realistic KUKA iiwa velocity cap (3.1 rad/s)
+    da = DualArmConcertPlayer()
+    da_ev = [
+        {"onset_sec": 0.35, "staff": 2, "pitches": [48], "fingering": [5],
+         "notes": [{"pitch_midi": 48, "duration_sec": 0.30}]},
+        {"onset_sec": 0.35, "staff": 1, "pitches": [72], "fingering": [2],
+         "notes": [{"pitch_midi": 72, "duration_sec": 0.30}]},
+    ]
+    da_r = da.play(da_ev, hands="both", max_qdot=3.1)
+    assert da_r.joint_limit_violations == 0 and da_r.play.hand_collisions == 0 and len(da_r.play.strikes) >= 2
+
+    # 6. CLI subcommands (compare, export-pdf, download-assets, play --hardware-realistic, train-flow --streaming)
+    parser = build_parser()
+    for argv in [
+        ["play", "p.json", "--dual-arm", "--hardware-realistic", "--realtime", "--no-viewer"],
+        ["dual-arm", "--hardware-realistic"],
+        ["train-flow", "--streaming"],
+        ["compare", "--reference", "a.json", "--candidate", "b.json"],
+        ["export-pdf", "p.json", "--out", "p.pdf"],
+        ["download-assets", "--check"],
+    ]:
+        ns = parser.parse_args(argv)
+        assert ns.command == argv[0]
+    assert assets_main(["--check"]) == 0 and len(check_assets()) >= 4
+
+    with tempfile.TemporaryDirectory() as td:
+        p_json = os.path.join(td, "plan.json")
+        p_pdf = os.path.join(td, "plan.pdf")
+        with open(p_json, "w", encoding="utf-8") as f:
+            json.dump({"source": "test", "events": da_ev}, f)
+        plot_plan_to_pdf(p_json, p_pdf)
+        assert os.path.isfile(p_pdf) and os.path.getsize(p_pdf) > 500
+
+    # 7. Streaming Flow training & non-redundant TD-MPC2 context encoder + context_group_id
+    if HAS_TORCH:
+        rng = np.random.default_rng(3)
+        obs = rng.normal(0.0, 1.0, (64, 24)).astype(np.float32)
+        act = rng.normal(0.0, 0.5, (64, 8)).astype(np.float32)
+        pids = np.zeros(64, dtype=np.int32)
+        ft = ActionChunkFlowTransformer(obs_dim=24, act_dim=8, chunk_size=4, d_model=32, n_heads=2, n_layers=1, device="cpu", seed=0)
+        st = ft.train_cfm(obs, act, piece_id=pids, epochs=4, batch_size=16, streaming=True)
+        assert st["streaming"] == 1.0 and np.isfinite(st["final_loss"])
+
+        wm = TDMPC2WorldModel(obs_dim=134, act_dim=16, latent_dim=32, hidden_dim=64, tactile_dim=10, context_dim=8, phys_dim=5, num_q=2, device="cpu", seed=0)
+        assert wm.net.ctx_obs_dim == 14
+        o134 = rng.normal(0.0, 0.5, (48, 134)).astype(np.float32)
+        a16 = rng.uniform(-0.5, 0.5, (48, 16)).astype(np.float32)
+        no134 = (o134 + 0.02 * rng.normal(0.0, 1.0, (48, 134))).astype(np.float32)
+        rew = rng.normal(0.0, 1.0, 48).astype(np.float32)
+        tac = np.abs(rng.normal(0.0, 0.2, (48, 10))).astype(np.float32)
+        ep = np.repeat(np.arange(3, dtype=np.int32), 16)
+        cg = np.array([0] * 32 + [1] * 16, dtype=np.int32)
+        pp = np.zeros((48, 5), dtype=np.float32)
+        wst = wm.fit(o134, a16, no134, rew, tactile=tac, episode_id=ep, context_group_id=cg, phys_params=pp, horizon=3, epochs=4, batch_size=16)
+        assert np.isfinite(wst["dyn_mse"]) and np.isfinite(wst["pi_loss"])
+
+
 if __name__ == "__main__":
     test_part3_musicality_and_midi()
     print("Part 3 tests PASSED")
@@ -570,4 +677,6 @@ if __name__ == "__main__":
     print("PIG v1.2 metrics, Z2 Neuro-Symbolic DP & Interactive Web Demo PASSED")
     test_b2_hinged_dualarm_and_b3_dynamics_teleop()
     print("B1 v2 Mirror Obs, B2 62-DOF Hinged Dual-Arm, B3 Calibrated Dynamics & Online Teleop PASSED")
+    test_audit_upgrades()
+    print("Audit upgrades (MIDI CC64, live teleop, 3.1 rad/s dual-arm, streaming Flow, TD-MPC2) PASSED")
     print("\nALL PART 3/4/5 & ADVANCED TRACK TESTS PASSED")

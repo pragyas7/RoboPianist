@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import os
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
@@ -543,12 +544,22 @@ class DualArmConcertPlayer:
             self.model.actuator_biasprm[real_aid, 2] = rm.actuator_biasprm[ref_aid, 2]
             self.data.ctrl[real_aid] = rd.ctrl[ref_aid]
 
+    def _open_viewer(self, enabled: bool):
+        if not enabled:
+            return nullcontext(None)
+        import mujoco.viewer
+
+        return mujoco.viewer.launch_passive(self.model, self.data)
+
     def play(
         self,
         events: Sequence[dict],
         hands: str = "both",
         on_step=None,
         pedal_intervals: Optional[Sequence[Tuple[float, float]]] = None,
+        viewer: bool = False,
+        realtime: bool = False,
+        max_qdot: float = 28.0,
     ) -> DualArmConcertResult:
         """Play events end-to-end on the true 62-DOF dual-arm + Shadow Hand MuJoCo scene."""
         use_rh = hands in ("right", "both")
@@ -657,166 +668,181 @@ class DualArmConcertPlayer:
 
         step_idx = 0
         t = 0.0
-        while t < duration:
-            # 1) Feed live physical 62-DOF wrist/finger/key state into finger FSM
-            self._sync_real_state_to_ref()
+        wall0 = time.perf_counter()
+        with self._open_viewer(viewer) as view:
+            if view is not None:
+                view.cam.lookat[:] = [0.64, -0.10, 0.06]
+                view.cam.distance = 1.25
+                view.cam.azimuth = 112.0
+                view.cam.elevation = -28.0
+                view.sync()
 
-            rh_hover, lh_hover = (False, False)
-            if len(active_arms) == 2 and self.ref_player.lh is not None:
-                rh_hover, lh_hover = compute_bimanual_hover(self.ref_player.rh, self.ref_player.lh, t)
+            while t < duration and (view is None or view.is_running()):
+                # 1) Feed live physical 62-DOF wrist/finger/key state into finger FSM
+                self._sync_real_state_to_ref()
 
-            for arm in active_arms:
-                pref_h = rh_hover if arm is self.ref_player.rh else lh_hover
-                arm.step_control(t, dt, prefer_hover=pref_h)
+                rh_hover, lh_hover = (False, False)
+                if len(active_arms) == 2 and self.ref_player.lh is not None:
+                    rh_hover, lh_hover = compute_bimanual_hover(self.ref_player.rh, self.ref_player.lh, t)
 
-            # 2) Compute desired 3D wrist targets & feedforward velocities
-            rh_w_des = self.ref_player.rh._gantry + self.RH_GANTRY_TO_WRIST
-            lh_w_des = (
-                self.ref_player.lh._gantry + self.LH_GANTRY_TO_WRIST
-                if self.ref_player.lh is not None
-                else prev_lh_w
-            )
-            vr_ff = np.clip((rh_w_des - prev_rh_w) / dt, -12.0, 12.0)
-            vl_ff = np.clip((lh_w_des - prev_lh_w) / dt, -12.0, 12.0)
-            prev_rh_w = rh_w_des.copy()
-            prev_lh_w = lh_w_des.copy()
+                for arm in active_arms:
+                    pref_h = rh_hover if arm is self.ref_player.rh else lh_hover
+                    arm.step_control(t, dt, prefer_hover=pref_h)
 
-            # 3) Solve 14-DOF SE(3) Whole-Body OSQP IK (position + level palm + wrist/elbow clearance)
-            qd_arm = self.arm_ctrl.solve_ik_step(
-                rh_w_des,
-                lh_w_des,
-                dt=dt,
-                kp_pos=180.0,
-                kp_rot=105.0,
-                track_orientation=True,
-                min_sep_x=0.060,
-                min_elbow_sep_x=0.10,
-                max_qdot=28.0,
-                rh_vel_ff=vr_ff,
-                lh_vel_ff=vl_ff,
-            )
-            if self.arm_ctrl.last_qp_active:
-                qp_active_steps += 1
-            q_cur_arm = np.array([float(self.data.qpos[qa]) for qa in self.arm_ctrl.q_adrs])
-            q_arm_cmd = np.clip(q_cur_arm + qd_arm * (dt * 2.5), self.arm_ctrl.q_min, self.arm_ctrl.q_max)
-            for idx, aid in enumerate(self.arm_ctrl.act_ids):
-                self.data.ctrl[aid] = q_arm_cmd[idx]
-
-            # 4) Command all 40 Shadow Hand actuators + physical CC64 sustain pedal & step physics
-            self._sync_hand_gains_and_ctrl()
-            if self._sustain_aid >= 0:
-                while ped_idx < len(planned_pedal) and (planned_pedal[ped_idx][1] - ped_lead) < t:
-                    ped_idx += 1
-                ped_cmd = (
-                    1.0
-                    if (
-                        ped_idx < len(planned_pedal)
-                        and (planned_pedal[ped_idx][0] - ped_lead) <= t < (planned_pedal[ped_idx][1] - ped_lead)
-                    )
-                    else 0.0
+                # 2) Compute desired 3D wrist targets & feedforward velocities
+                rh_w_des = self.ref_player.rh._gantry + self.RH_GANTRY_TO_WRIST
+                lh_w_des = (
+                    self.ref_player.lh._gantry + self.LH_GANTRY_TO_WRIST
+                    if self.ref_player.lh is not None
+                    else prev_lh_w
                 )
-                self.data.ctrl[self._sustain_aid] = ped_cmd
-            self.data.qfrc_applied[:] = 0.0
-            self.data.qfrc_applied[self.arm_ctrl.robot_dofs] = self.data.qfrc_bias[self.arm_ctrl.robot_dofs]
-            mujoco.mj_step(self.model, self.data)
+                vr_ff = np.clip((rh_w_des - prev_rh_w) / dt, -12.0, 12.0)
+                vl_ff = np.clip((lh_w_des - prev_lh_w) / dt, -12.0, 12.0)
+                prev_rh_w = rh_w_des.copy()
+                prev_lh_w = lh_w_des.copy()
 
-            # 5) Telemetry: wrist/ori tracking, wrist/elbow sep, joint limits, palm & inter-finger collisions
-            p_r, p_l = self.arm_ctrl._ee_pos()
-            R_r, R_l = self.arm_ctrl._ee_rot()
-            e_r, e_l = self.arm_ctrl._elbow_pos()
-            rh_pos_errs.append(float(np.linalg.norm(p_r - rh_w_des)) * 1000.0)
-            lh_pos_errs.append(float(np.linalg.norm(p_l - lh_w_des)) * 1000.0)
-            rh_ori_errs.append(_rot_err_deg(R_r))
-            lh_ori_errs.append(_rot_err_deg(R_l))
-            min_wrist_sep = min(min_wrist_sep, float(p_r[0] - p_l[0]) * 1000.0)
-            min_elbow_sep = min(min_elbow_sep, float(e_r[0] - e_l[0]) * 1000.0)
-            for idx, qadr in enumerate(self.arm_ctrl.q_adrs):
-                qv = float(self.data.qpos[qadr])
-                if qv < self.arm_ctrl.q_min[idx] - 1e-3 or qv > self.arm_ctrl.q_max[idx] + 1e-3:
-                    joint_violations += 1
+                # 3) Solve 14-DOF SE(3) Whole-Body OSQP IK (position + level palm + wrist/elbow clearance)
+                qd_arm = self.arm_ctrl.solve_ik_step(
+                    rh_w_des,
+                    lh_w_des,
+                    dt=dt,
+                    kp_pos=180.0,
+                    kp_rot=105.0,
+                    track_orientation=True,
+                    min_sep_x=0.060,
+                    min_elbow_sep_x=0.10,
+                    max_qdot=float(max_qdot),
+                    rh_vel_ff=vr_ff,
+                    lh_vel_ff=vl_ff,
+                )
+                if self.arm_ctrl.last_qp_active:
+                    qp_active_steps += 1
+                q_cur_arm = np.array([float(self.data.qpos[qa]) for qa in self.arm_ctrl.q_adrs])
+                q_arm_cmd = np.clip(q_cur_arm + qd_arm * (dt * 2.5), self.arm_ctrl.q_min, self.arm_ctrl.q_max)
+                for idx, aid in enumerate(self.arm_ctrl.act_ids):
+                    self.data.ctrl[aid] = q_arm_cmd[idx]
 
-            if self.data.ncon > 0:
-                palm_hit = False
-                fcol_hit = False
-                for ci in range(self.data.ncon):
-                    c = self.data.contact[ci]
-                    g1, g2 = int(c.geom1), int(c.geom2)
-                    if not palm_hit and (
-                        (g1 == self._rh_palm_gid and g2 == self._lh_palm_gid)
-                        or (g1 == self._lh_palm_gid and g2 == self._rh_palm_gid)
-                    ):
-                        palm_hit = True
-                    if not fcol_hit and (g1 in self._fcol_gids and g2 in self._fcol_gids):
-                        fcol_hit = True
-                if palm_hit:
-                    palm_collisions += 1
-                if fcol_hit:
-                    inter_finger_steps += 1
-
-            # 6) Physical CC64 sustain pedal, key strikes, tactile sensors, 20 Hz frame rolls
-            pedal_down = bool(self._sustain_qadr >= 0 and float(self.data.qpos[self._sustain_qadr]) >= 0.5)
-            if pedal_down and phys_ped_open is None:
-                phys_ped_open = round(t, 4)
-            elif not pedal_down and phys_ped_open is not None:
-                if t - phys_ped_open >= 0.04:
-                    phys_pedal_intervals.append((phys_ped_open, round(t, 4)))
-                phys_ped_open = None
-            if not pedal_down:
-                sustain_latched.clear()
-
-            for midi, qadr in self._key_q.items():
-                scale = self._key_scale.get(midi, 1.0)
-                depth = float(self.data.qpos[qadr]) * scale
-                kv_now = abs(float(self.data.qvel[self._key_dof[midi]])) * scale
-                if 0.0005 <= depth <= 0.0115 and kv_now > key_peak_vel[midi]:
-                    key_peak_vel[midi] = kv_now
-                peaks[midi] = max(peaks[midi], depth)
-                if depth >= KEY_DOWN:
-                    if pedal_down:
-                        sustain_latched.add(midi)
-                    if midi not in held_down:
-                        held_down.add(midi)
-                        st = round(t, 4)
-                        strikes.append((st, midi))
-                        kv_phys = max(key_peak_vel[midi], kv_now)
-                        score_vel, is_thumb = _planned_vel_and_finger(midi)
-                        phys_vel = calibrate_physical_velocity(
-                            kv_phys, self.ref_player._key_black.get(midi, False), is_thumb=is_thumb
+                # 4) Command all 40 Shadow Hand actuators + physical CC64 sustain pedal & step physics
+                self._sync_hand_gains_and_ctrl()
+                if self._sustain_aid >= 0:
+                    while ped_idx < len(planned_pedal) and (planned_pedal[ped_idx][1] - ped_lead) < t:
+                        ped_idx += 1
+                    ped_cmd = (
+                        1.0
+                        if (
+                            ped_idx < len(planned_pedal)
+                            and (planned_pedal[ped_idx][0] - ped_lead) <= t < (planned_pedal[ped_idx][1] - ped_lead)
                         )
-                        vel_out = int(np.clip(round(0.45 * phys_vel + 0.55 * score_vel), 20, 127))
-                        open_presses[midi] = (st, vel_out, phys_vel)
-                elif depth < 0.0045:
-                    key_peak_vel[midi] = 0.0
-                    if midi in held_down:
-                        held_down.discard(midi)
-                        prev_p = open_presses.pop(midi, None)
-                        if prev_p is not None:
-                            strike_events.append((prev_p[0], midi, prev_p[1], round(t, 4)))
-                            phys_strike_events.append((prev_p[0], midi, prev_p[2], round(t, 4)))
+                        else 0.0
+                    )
+                    self.data.ctrl[self._sustain_aid] = ped_cmd
+                self.data.qfrc_applied[:] = 0.0
+                self.data.qfrc_applied[self.arm_ctrl.robot_dofs] = self.data.qfrc_bias[self.arm_ctrl.robot_dofs]
+                mujoco.mj_step(self.model, self.data)
 
-            for sname, sadr in self._touch_sensors.items():
-                val = float(self.data.sensordata[sadr])
-                if val > tactile_peaks[sname]:
-                    tactile_peaks[sname] = val
+                # 5) Telemetry: wrist/ori tracking, wrist/elbow sep, joint limits, palm & inter-finger collisions
+                p_r, p_l = self.arm_ctrl._ee_pos()
+                R_r, R_l = self.arm_ctrl._ee_rot()
+                e_r, e_l = self.arm_ctrl._elbow_pos()
+                rh_pos_errs.append(float(np.linalg.norm(p_r - rh_w_des)) * 1000.0)
+                lh_pos_errs.append(float(np.linalg.norm(p_l - lh_w_des)) * 1000.0)
+                rh_ori_errs.append(_rot_err_deg(R_r))
+                lh_ori_errs.append(_rot_err_deg(R_l))
+                min_wrist_sep = min(min_wrist_sep, float(p_r[0] - p_l[0]) * 1000.0)
+                min_elbow_sep = min(min_elbow_sep, float(e_r[0] - e_l[0]) * 1000.0)
+                for idx, qadr in enumerate(self.arm_ctrl.q_adrs):
+                    qv = float(self.data.qpos[qadr])
+                    if qv < self.arm_ctrl.q_min[idx] - 1e-3 or qv > self.arm_ctrl.q_max[idx] + 1e-3:
+                        joint_violations += 1
 
-            if step_idx % frame_stride == 0:
-                row = np.zeros(88, dtype=bool)
-                srow = np.zeros(88, dtype=bool)
+                if self.data.ncon > 0:
+                    palm_hit = False
+                    fcol_hit = False
+                    for ci in range(self.data.ncon):
+                        c = self.data.contact[ci]
+                        g1, g2 = int(c.geom1), int(c.geom2)
+                        if not palm_hit and (
+                            (g1 == self._rh_palm_gid and g2 == self._lh_palm_gid)
+                            or (g1 == self._lh_palm_gid and g2 == self._rh_palm_gid)
+                        ):
+                            palm_hit = True
+                        if not fcol_hit and (g1 in self._fcol_gids and g2 in self._fcol_gids):
+                            fcol_hit = True
+                    if palm_hit:
+                        palm_collisions += 1
+                    if fcol_hit:
+                        inter_finger_steps += 1
+
+                # 6) Physical CC64 sustain pedal, key strikes, tactile sensors, 20 Hz frame rolls
+                pedal_down = bool(self._sustain_qadr >= 0 and float(self.data.qpos[self._sustain_qadr]) >= 0.5)
+                if pedal_down and phys_ped_open is None:
+                    phys_ped_open = round(t, 4)
+                elif not pedal_down and phys_ped_open is not None:
+                    if t - phys_ped_open >= 0.04:
+                        phys_pedal_intervals.append((phys_ped_open, round(t, 4)))
+                    phys_ped_open = None
+                if not pedal_down:
+                    sustain_latched.clear()
+
                 for midi, qadr in self._key_q.items():
-                    if float(self.data.qpos[qadr]) * self._key_scale.get(midi, 1.0) >= KEY_DOWN:
-                        row[midi - 21] = True
-                        srow[midi - 21] = True
-                    elif midi in sustain_latched:
-                        srow[midi - 21] = True
-                key_roll_frames.append(row)
-                sounding_roll_frames.append(srow)
-                pedal_roll_frames.append(pedal_down)
+                    scale = self._key_scale.get(midi, 1.0)
+                    depth = float(self.data.qpos[qadr]) * scale
+                    kv_now = abs(float(self.data.qvel[self._key_dof[midi]])) * scale
+                    if 0.0005 <= depth <= 0.0115 and kv_now > key_peak_vel[midi]:
+                        key_peak_vel[midi] = kv_now
+                    peaks[midi] = max(peaks[midi], depth)
+                    if depth >= KEY_DOWN:
+                        if pedal_down:
+                            sustain_latched.add(midi)
+                        if midi not in held_down:
+                            held_down.add(midi)
+                            st = round(t, 4)
+                            strikes.append((st, midi))
+                            kv_phys = max(key_peak_vel[midi], kv_now)
+                            score_vel, is_thumb = _planned_vel_and_finger(midi)
+                            phys_vel = calibrate_physical_velocity(
+                                kv_phys, self.ref_player._key_black.get(midi, False), is_thumb=is_thumb
+                            )
+                            vel_out = int(np.clip(round(0.45 * phys_vel + 0.55 * score_vel), 20, 127))
+                            open_presses[midi] = (st, vel_out, phys_vel)
+                    elif depth < 0.0045:
+                        key_peak_vel[midi] = 0.0
+                        if midi in held_down:
+                            held_down.discard(midi)
+                            prev_p = open_presses.pop(midi, None)
+                            if prev_p is not None:
+                                strike_events.append((prev_p[0], midi, prev_p[1], round(t, 4)))
+                                phys_strike_events.append((prev_p[0], midi, prev_p[2], round(t, 4)))
 
-            if on_step is not None:
-                on_step(step_idx, t, self.model, self.data)
+                for sname, sadr in self._touch_sensors.items():
+                    val = float(self.data.sensordata[sadr])
+                    if val > tactile_peaks[sname]:
+                        tactile_peaks[sname] = val
 
-            step_idx += 1
-            t += dt
+                if step_idx % frame_stride == 0:
+                    row = np.zeros(88, dtype=bool)
+                    srow = np.zeros(88, dtype=bool)
+                    for midi, qadr in self._key_q.items():
+                        if float(self.data.qpos[qadr]) * self._key_scale.get(midi, 1.0) >= KEY_DOWN:
+                            row[midi - 21] = True
+                            srow[midi - 21] = True
+                        elif midi in sustain_latched:
+                            srow[midi - 21] = True
+                    key_roll_frames.append(row)
+                    sounding_roll_frames.append(srow)
+                    pedal_roll_frames.append(pedal_down)
+
+                if on_step is not None:
+                    on_step(step_idx, t, self.model, self.data)
+                if view is not None and step_idx % 16 == 0:
+                    view.sync()
+                if realtime and step_idx % 16 == 0:
+                    ahead = t - (time.perf_counter() - wall0)
+                    if ahead > 0.0:
+                        time.sleep(ahead)
+
+                step_idx += 1
+                t += dt
 
         intended: List[ScheduledNote] = []
         skipped: List[ScheduledNote] = []

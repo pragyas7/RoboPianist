@@ -44,6 +44,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_play.add_argument("--policy-path", default="outputs/flow_mirror_v2.pt")
     p_play.add_argument("--dual-arm", action="store_true")
     p_play.add_argument("--hinged", action="store_true")
+    p_play.add_argument("--realtime", action="store_true", help="Pace playback to wall-clock time.")
+    p_play.add_argument("--max-qdot", type=float, default=28.0, help="Arm joint velocity limit (rad/s) for --dual-arm.")
+    p_play.add_argument("--hardware-realistic", action="store_true", help="Use KUKA iiwa 3.1 rad/s velocity limits with --dual-arm.")
     p_play.add_argument("--no-viewer", action="store_true", help="Run headless without opening MuJoCo viewer.")
 
     p_conf = sub.add_parser("confirm", help="Confirm key-by-key accuracy and export score/played WAVs.")
@@ -69,6 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_da.add_argument("--json-out", default="outputs/dual_arm_bench.json")
     p_da.add_argument("--tier3", action="store_true", help="Include 4 Tier 3 virtuoso concert pieces.")
     p_da.add_argument("--hinged", action="store_true", help="Use 62-DOF back-pivoted hinged-key piano scene.")
+    p_da.add_argument("--max-qdot", type=float, default=28.0, help="Arm joint velocity cap (rad/s).")
+    p_da.add_argument("--hardware-realistic", action="store_true", help="Cap arm joints at KUKA iiwa 3.1 rad/s spec.")
 
     p_dyn = sub.add_parser("bench-dynamics", help="Benchmark physical key-strike velocity calibration (ppp-fff) & CC64 pedaling.")
     p_dyn.add_argument("--json-out", default="outputs/dynamics_bench.json")
@@ -169,6 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_flow.add_argument("--lr", type=float, default=None)
     p_flow.add_argument("--device", default=None)
     p_flow.add_argument("--no-ensemble", action="store_true")
+    p_flow.add_argument("--streaming", action="store_true", help="Stream mini-batches from CPU RAM to GPU/MPS.")
     p_flow.add_argument("--keep-proprio", action="store_true")
     p_flow.add_argument("--eval-only", action="store_true")
     p_flow.add_argument("--checkpoint", default=None)
@@ -191,6 +197,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_wm.add_argument("--unseen-suite", action="store_true", help="Also benchmark 3 unseen perturbation regimes & unseen piece.")
     p_wm.add_argument("--out", default="outputs/tdmpc2_world_model.pt")
     p_wm.add_argument("--json-out", default="outputs/tactile_tdmpc2_bench.json")
+
+    p_cmp = sub.add_parser("compare", help="Compare a generated plan JSON against a reference JSON.")
+    p_cmp.add_argument("--reference", required=True, help="Path to reference plan JSON.")
+    p_cmp.add_argument("--candidate", required=True, help="Path to candidate plan JSON.")
+    p_cmp.add_argument("--onset-tolerance", type=float, default=0.03)
+
+    p_pdf = sub.add_parser("export-pdf", help="Export a plan JSON to a publication-ready PDF (piano roll + wrist trajectories).")
+    p_pdf.add_argument("plan", help="Input plan JSON path.")
+    p_pdf.add_argument("--out", default=None, help="Output PDF path (defaults to <plan>_plan.pdf).")
+    p_pdf.add_argument("--title", default=None, help="Optional custom figure title.")
+
+    p_dl = sub.add_parser("download-assets", help="Check or download optional pretrained checkpoints and SoundFont.")
+    p_dl.add_argument("--check", action="store_true", help="Show local presence and sizes of optional assets.")
+    p_dl.add_argument("--release-url", default=None, help="Base URL hosting asset files (GitHub Releases / HuggingFace).")
+    p_dl.add_argument("--only", nargs="+", default=None, help="Subset of asset names to download.")
+    p_dl.add_argument("--force", action="store_true", help="Overwrite existing local files.")
 
     return parser
 
@@ -229,10 +251,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         elif args.dual_arm:
             from src.control.dual_arm_ik import DualArmConcertPlayer
 
-            res = DualArmConcertPlayer(hinged=args.hinged).play(events, hands=args.hands).play
+            qdot = 3.1 if args.hardware_realistic else args.max_qdot
+            res = DualArmConcertPlayer(hinged=args.hinged).play(
+                events,
+                hands=args.hands,
+                viewer=not args.no_viewer,
+                realtime=args.realtime,
+                max_qdot=qdot,
+            ).play
         else:
             model_path = "assets/scene_shadow_hinged.xml" if args.hinged else None
-            res = HandPlayer(model_path=model_path).play(events, viewer=not args.no_viewer, hands=args.hands)
+            res = HandPlayer(model_path=model_path).play(
+                events, viewer=not args.no_viewer, realtime=args.realtime, hands=args.hands
+            )
         print(
             f"Played {res.duration:.2f}s | strikes={len(res.strikes)} | "
             f"strays={len(res.strays)} | hand_collisions={res.hand_collisions} | "
@@ -268,7 +299,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "dual-arm":
         from scripts.bench_dual_arm import run_dual_arm_benchmark
 
-        run_dual_arm_benchmark(json_out=args.json_out, include_tier3=args.tier3, hinged=args.hinged)
+        qdot = 3.1 if args.hardware_realistic else args.max_qdot
+        run_dual_arm_benchmark(
+            json_out=args.json_out,
+            include_tier3=args.tier3,
+            hinged=args.hinged,
+            max_qdot=qdot,
+        )
         return 0
 
     if args.command == "bench-dynamics":
@@ -456,6 +493,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             flow_argv.extend(["--device", args.device])
         if args.no_ensemble:
             flow_argv.append("--no-ensemble")
+        if args.streaming:
+            flow_argv.append("--streaming")
         if args.keep_proprio:
             flow_argv.append("--keep-proprio")
         if args.eval_only:
@@ -506,6 +545,40 @@ def main(argv: Optional[List[str]] = None) -> int:
         sys.argv = wm_argv
         wm_main()
         return 0
+
+    if args.command == "compare":
+        from src.eval.compare_to_reference import load_events as load_cmp_events, pretty_print_metrics
+        from src.eval.metrics import compute_all_metrics
+
+        m = compute_all_metrics(
+            load_cmp_events(args.reference),
+            load_cmp_events(args.candidate),
+            onset_tolerance=args.onset_tolerance,
+        )
+        pretty_print_metrics(m, onset_tolerance=args.onset_tolerance)
+        return 0
+
+    if args.command == "export-pdf":
+        import os
+        from src.render.export_pdf import plot_plan_to_pdf
+
+        pdf_out = args.out or (os.path.splitext(args.plan)[0] + "_plan.pdf")
+        plot_plan_to_pdf(args.plan, pdf_out, title=args.title)
+        return 0
+
+    if args.command == "download-assets":
+        from src.assets_cli import main as assets_main
+
+        dl_argv: List[str] = []
+        if args.check:
+            dl_argv.append("--check")
+        if args.release_url:
+            dl_argv.extend(["--release-url", args.release_url])
+        if args.only:
+            dl_argv.extend(["--only"] + list(args.only))
+        if args.force:
+            dl_argv.append("--force")
+        return assets_main(dl_argv)
 
     parser.error(f"Unknown command: {args.command}")
     return 2

@@ -48,6 +48,7 @@ def run_dual_arm_benchmark(
     json_out: str = "outputs/dual_arm_bench.json",
     include_tier3: bool = False,
     hinged: bool = False,
+    max_qdot: float = 28.0,
 ) -> dict:
     player = DualArmConcertPlayer(hinged=hinged)
     pieces_spec = list(DUAL_ARM_BENCH_PIECES) + (list(DUAL_ARM_TIER3_PIECES) if include_tier3 else [])
@@ -66,7 +67,7 @@ def run_dual_arm_benchmark(
         ev, hands = prepare_entry_events(entry, full=full)
         explicit_pedal = extract_entry_pedal_intervals(entry, full=full)
         t0 = time.perf_counter()
-        res = player.play(ev, hands=hands, pedal_intervals=explicit_pedal)
+        res = player.play(ev, hands=hands, pedal_intervals=explicit_pedal, max_qdot=max_qdot)
         wall = time.perf_counter() - t0
 
         planned, _ = _planned_notes(ev, hands=hands)
@@ -155,6 +156,7 @@ def run_dual_arm_benchmark(
         "robot_dofs": int(len(player.arm_ctrl.robot_dofs)),
         "hinged_keys": bool(hinged),
         "include_tier3": bool(include_tier3),
+        "max_qdot_rad_s": float(max_qdot),
         "total_matched": tot_m,
         "total_planned": tot_p,
         "overall_hit_pct": round(100.0 * tot_m / max(1, tot_p), 2),
@@ -180,8 +182,11 @@ def main() -> None:
     parser.add_argument("--json-out", default="outputs/dual_arm_bench.json")
     parser.add_argument("--tier3", action="store_true", help="Also include 4 Tier 3 virtuoso concert pieces.")
     parser.add_argument("--hinged", action="store_true", help="Use 62-DOF back-pivoted hinged-key piano scene.")
+    parser.add_argument("--max-qdot", type=float, default=28.0, help="Joint velocity limit (rad/s) for 14-DOF arm OSQP IK.")
+    parser.add_argument("--hardware-realistic", action="store_true", help="Cap arm joint velocities at KUKA iiwa real hardware spec (3.1 rad/s).")
     args = parser.parse_args()
-    run_dual_arm_benchmark(json_out=args.json_out, include_tier3=args.tier3, hinged=args.hinged)
+    qdot = 3.1 if args.hardware_realistic else args.max_qdot
+    run_dual_arm_benchmark(json_out=args.json_out, include_tier3=args.tier3, hinged=args.hinged, max_qdot=qdot)
 
 
 if __name__ == "__main__":

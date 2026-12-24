@@ -282,6 +282,16 @@ def play_with_flow_policy(
             cmd_rh = (1.0 - alpha) * prev_rh + alpha * curr_rh if (use_rh and prev_rh is not None and curr_rh is not None) else None
             cmd_lh = (1.0 - alpha) * prev_lh + alpha * curr_lh if (use_lh and player.lh is not None and prev_lh is not None and curr_lh is not None) else None
 
+            # Bimanual Layer A anti-collision safety shield for neural rollouts
+            if cmd_rh is not None and cmd_lh is not None:
+                min_sep = 0.088
+                if abs(float(cmd_rh[2]) - float(cmd_lh[2])) < 0.025 and (float(cmd_rh[0]) - float(cmd_lh[0])) < min_sep:
+                    cmd_rh = cmd_rh.copy()
+                    cmd_lh = cmd_lh.copy()
+                    mid_x = 0.5 * (float(cmd_rh[0]) + float(cmd_lh[0]))
+                    cmd_rh[0] = mid_x + 0.5 * min_sep
+                    cmd_lh[0] = mid_x - 0.5 * min_sep
+
             if cmd_rh is not None:
                 _command_world_action_direct(player.rh, cmd_rh)
             elif not use_rh:
@@ -601,9 +611,6 @@ def rollout_mirror_policy_in_mujoco(
             player.data.qfrc_applied[:] = 0.0
             player.data.qfrc_applied[player._arm_dofs] = player.data.qfrc_bias[player._arm_dofs]
         mujoco.mj_step(player.model, player.data)
-        if collect_dagger:
-            for arm in active_arms:
-                arm.observe_after_step()
 
         for midi, qadr in player._key_q.items():
             depth = float(player.data.qpos[qadr]) * player._key_scale.get(midi, 1.0)
@@ -747,9 +754,6 @@ def rollout_flow_policy_in_mujoco(
             player.data.qfrc_applied[:] = 0.0
             player.data.qfrc_applied[player._arm_dofs] = player.data.qfrc_bias[player._arm_dofs]
         mujoco.mj_step(player.model, player.data)
-        if collect_dagger:
-            for arm in active_arms:
-                arm.observe_after_step()
 
         for midi, qadr in player._key_q.items():
             depth = float(player.data.qpos[qadr]) * player._key_scale.get(midi, 1.0)
@@ -845,6 +849,7 @@ def main() -> None:
     parser.add_argument("--ensemble-k", type=float, default=1.2)
     parser.add_argument("--gantry-weight", type=float, default=3.5)
     parser.add_argument("--no-ensemble", action="store_true")
+    parser.add_argument("--streaming", action="store_true", help="Stream mini-batches from CPU RAM to GPU/MPS (for GiantMIDI-scale datasets).")
     parser.add_argument("--eval-only", action="store_true", help="Evaluate a saved Flow Transformer checkpoint without training.")
     parser.add_argument("--checkpoint", default=None, help="Path to saved `.pt` checkpoint for `--eval-only`.")
     parser.add_argument("--hinged", action="store_true", help="Evaluate closed-loop rollouts on hinged piano keys.")
@@ -977,6 +982,7 @@ def main() -> None:
             gantry_loss_weight=args.gantry_weight,
             obs_val=obs_va_c,
             act_val=act_va_c,
+            streaming=True if args.streaming else None,
             log_every=5,
         )
         wall = time.perf_counter() - t0
@@ -1059,6 +1065,7 @@ def main() -> None:
                 obs_val=obs_va_c,
                 act_val=act_va_c,
                 resume=True,
+                streaming=True if args.streaming else None,
                 log_every=5,
                 seed=42 + rnd,
             )
@@ -1142,13 +1149,12 @@ def main() -> None:
             epochs=args.epochs,
             batch_size=args.batch_size,
             lr=args.lr,
+            streaming=True if args.streaming else None,
         )
         wall = time.perf_counter() - t0
         pol_meta = {
-            "mode": "mirror",
-            "obs_version": obs_version,
+            "mode": "bimanual",
             "sample_hz": sample_hz,
-            "drop_proprio": drop_proprio,
         }
         pol.save(args.out, meta=pol_meta)
 
@@ -1171,13 +1177,7 @@ def main() -> None:
         )
         stats = pol.train_cfm(obs[train_mask], act[train_mask], epochs=args.epochs)
         wall = time.perf_counter() - t0
-        pol_meta = {
-            "mode": "mirror",
-            "obs_version": obs_version,
-            "sample_hz": sample_hz,
-            "drop_proprio": drop_proprio,
-        }
-        pol.save(args.out, meta=pol_meta)
+        pol.save(args.out)
 
         tr_pred = pol.sample_action(obs[train_mask][:256], num_steps=8, deterministic=True)
         tr_mse = float(np.mean((tr_pred - act[train_mask][:256]) ** 2))

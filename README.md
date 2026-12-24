@@ -8,7 +8,7 @@ Bimanual Shadow Hands (left + right) on independent 6-DOF gantries and a true 62
 
 1. **Expressive MusicXML & MIDI Ingestion (`src/ingest/parse_musicxml.py`)**:
    - Supports both MusicXML (`.mxl`, `.musicxml`) and direct Standard MIDI (`.mid`) via `parse_score()`.
-   - Tempo-mapped events with expressive rubato (`rit.`, `rall.`, `allargando`, `accel.`, `a tempo`), dynamic markings (`ppp`–`fff`) with crescendo/diminuendo hairpin interpolation, articulations (`staccato`, `staccatissimo`, `tenuto`, `accent`), trill/mordent ornament expansion, staggered grace-note runs, polyphonic top-voice melody voicing, explicit `<arpeggiate/>` flags, tied-note duration extension, and raw MusicXML `<pedal type="start|stop|change"/>` extraction.
+   - Tempo-mapped events with expressive rubato (`rit.`, `rall.`, `allargando`, `accel.`, `a tempo`), dynamic markings (`ppp`–`fff`) with crescendo/diminuendo hairpin interpolation, articulations (`staccato`, `staccatissimo`, `tenuto`, `accent`), key-signature-aware trill/mordent ornament expansion, staggered grace-note runs, polyphonic top-voice melody voicing, explicit `<arpeggiate/>` flags, tied-note duration extension, and explicit sustain-pedal extraction from both raw MusicXML `<pedal type="start|stop|change"/>` tags and Standard MIDI CC64 events.
    - Dynamic 3-staff hand redistribution for Liszt/Pletnev/Rachmaninoff notation.
 2. **Kinematics-Grounded Bimanual Fingering (`src/fingering/`)**:
    - Joint 2-staff bimanual chord hand-sharing & cross-staff sustained-bass accompaniment rescue (`redistribute_two_staff_chords`), automatically rescuing unplayable wide-chord inner tones and handing cross-staff inner triplets (e.g., *Moonlight Sonata*) to a free nearby hand so the bass hand physically holds whole-measure octaves.
@@ -26,7 +26,7 @@ Bimanual Shadow Hands (left + right) on independent 6-DOF gantries and a true 62
    - Gymnasium-compatible `BimanualPianoResidualEnv` (`src/rl/env.py`, `OBS_DIM=134`) with physics domain randomization (`±10%` key stiffness, `±8%` actuator gain), **10-D peak fingertip `<touch>` tactile forces + 10-D per-finger tracking lag + 4-D active key deficit & neighbor-key lateral slip observations**, and physically pure `ctrl`-only gantry + virtual-stiffness residuals (`q_cmd = q_nom + beta * (q_nom - q_act)`).
    - Pure-NumPy OpenAI-ES/ARS trainer (`scripts/train_residual_rl.py`, optional `--backend sb3` PPO) lifting Chopin *Revolutionary Étude*'s rapid octave passage from **37/44 (84.1%)** nominal up to **43/44 (97.7%, 0 strays)** in 6 iterations (`outputs/residual_policy.npz`).
    - **Zero-Shot Z₂ Mirror-Equivariant Flow Matching Transformer v2 (`ActionChunkFlowTransformer`, `MirroredBimanualController`, `src/rl/flow_policy.py`)**: Exploits exact RH↔LH X-mirror equivariance (`0.0000` joint difference across all 22 Shadow Hand DOFs) so a single **5.11M-parameter** 4-layer `d_model=256` SDPA DiT AdaLN-Zero Transformer controls both hands in one batched MPS/CUDA ODE forward pass (`H=8` @ 40 Hz, anchor-consistent world-space chunk decoding, causal-confusion-free **120-D Finger-Aligned + Leap-Aware** canonical score + tactile/key-depth input, 2 online MuJoCo DAgger rounds). Trained on Apple MPS GPU across **316,648 canonical frames (66 minutes of bimanual piano across 59 multi-composer training songs from Conservatory + Legacy + `music21.corpus`)** (`outputs/mirror_v2_dataset.npz` → `outputs/flow_mirror_v2.pt`), achieving **0.750 Mean Unseen Zero-Shot 20 Hz F1** and **0.504 Mean ±50ms Onset F1** across 3 completely unseen songs (**0.882** on unseen *Official Twinkle*, **0.704** on unseen *Official Nocturne Op. 9/2*, **0.664** on unseen *Chopin Nocturne C# minor*, **0.934** in-dist on *Bach Minuet*) — **+0.200 above OmniPianist's published `0.550` zero-shot average**. Pure-NumPy `ConditionalFlowMatchingPolicy` preserved for zero-torch environments.
-   - **Tactile-Feedback Context-Conditioned TD-MPC2 (`TDMPC2WorldModel`, `TDMPC2Planner`, `src/rl/world_model.py`)**: **1.18M-parameter** SimNorm encoder + **piece-invariant online tactile/proprioceptive System-ID context encoder** `c = g_theta({phys_obs, a, r, tactile})` + Test-Time Latent Context Adaptation (TTCA) + multi-step latent dynamics + Two-Hot SymLog distributional reward & 5-head CQL-regularized Q-ensemble + 10-D fingertip tactile force prediction head + calibrated-anchor trust-region MPPI planner. Pretrained across 60 multi-piece DR episodes and adapts online in **6 physical rollouts** with **zero hardcoded drift sign**, recovering **`0/44 → 43/44` (`97.7%`, `0` strays, `20 Hz F1 = 0.338`)** under `+65%` stiff / `-45%` gain / `+7.0mm` drift, **`8/44 → 38/44` (`0` strays)** on unseen opposite `-7.5mm` drift + `2.0×` damping, and **`18/32 → 32/32` (`100.0%`, `20 Hz F1 = 0.922`)** on unseen *Official Twinkle*.
+   - **Tactile-Feedback Context-Conditioned TD-MPC2 (`TDMPC2WorldModel`, `TDMPC2Planner`, `src/rl/world_model.py`)**: **1.18M-parameter** SimNorm encoder + **non-redundant piece-invariant online tactile/proprioceptive System-ID context encoder** `c = g_theta({lag, contact_err, a, r, tactile})` trained on multi-probe regime pools + Test-Time Latent Context Adaptation (TTCA) + multi-step latent dynamics + Two-Hot SymLog distributional reward & 5-head CQL-regularized Q-ensemble + horizon-wide policy prior + 10-D fingertip tactile force head + calibrated-anchor trust-region MPPI planner. Pretrained across 90 multi-piece DR episodes and adapts online in **6 physical rollouts** with **zero hardcoded drift sign**, recovering **`0/44 → 42/44` (`95.5%`, `0` strays, `±60ms F1 = 0.326`)** under `+65%` stiff / `-45%` gain / `+7.0mm` drift, **`7/44 → 33/44` (`0` strays, `20 Hz F1 = 0.257`)** on unseen opposite `-7.5mm` drift + `2.0×` damping, **`10/21 → 21/21` (`100.0%`, `20 Hz F1 = 0.966`)** on unseen asymmetric *Bach Minuet*, and **`18/32 → 32/32` (`100.0%`, `20 Hz F1 = 0.925`)** on unseen *Official Twinkle*.
 
 ## Installation & Quick Start (Unified `robopianist` CLI)
 
@@ -84,13 +84,15 @@ robopianist train-flow --eval-only --checkpoint outputs/flow_mirror_v2.pt --dual
 robopianist render data/raw/repertoire/robopianist_twinkle_rousseau.mid --policy flow --out outputs/twinkle_flow.mp4
 robopianist bench-wm --backend torch --multi-piece --unseen-suite --rollouts 6 --out outputs/tdmpc2_world_model.pt
 
-# 8. Run full-length (--full) concert marathon stress tests, tune DP costs & build HTML showcase:
+# 8. Run full-length (--full) concert marathon stress tests, tune DP costs, export PDF, check assets & build showcase:
 robopianist bench-full --json-out outputs/full_length_bench.json
 robopianist tune-dp --trials 25
+robopianist export-pdf data/processed/bach_plan.json --out outputs/bach_plan.pdf
+robopianist download-assets --check
 robopianist showcase --out outputs/showcase.html
 
-# 9. Watch live interactive MuJoCo playback (macOS requires mjpython):
-mjpython -m tests.sim_loop data/processed/bach_plan.json --hands both
+# 9. Watch live interactive MuJoCo playback (macOS requires mjpython; --dual-arm & --hardware-realistic supported):
+mjpython -m src.cli play data/processed/bach_plan.json --hands both --dual-arm --realtime
 ```
 
 A note counts as played at 9mm of key travel (keys bottom at 12mm).
@@ -137,12 +139,12 @@ Un-windowed, end-to-end MuJoCo executions of entire multi-minute virtuoso concer
 
 | Piece (Full-Length) | Matched | Hit % | 20 Hz F1 (Finger) | CC64 F1 (Pedal) | ±50ms F1 | Omitted | Strays | Median Lat |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Chopin Ballade No. 1 in G minor | 4,969/5,020 | **99.0%** | **0.797** | **0.825** | **0.942** | 0 | **0** | 5ms |
-| Chopin Winter Wind Op. 25/11 (storm) | 3,126/3,174 | **98.5%** | 0.711 | **0.720** | 0.863 | 0 | **0** | 17ms |
-| Liszt La Campanella (Paganini No. 3) | 4,009/4,155 | **96.5%** | 0.637 | 0.649 | 0.884 | 0 | 1 | 8ms |
-| Tchaikovsky/Pletnev Pas de Deux (3-staff) | 3,651/3,854 | **94.7%** | 0.665 | **0.737** | 0.878 | 0 | 1 | 7ms |
+| Chopin Ballade No. 1 in G minor | 4,964/5,020 | **98.9%** | **0.794** | **0.865** | **0.927** | 0 | **0** | 6ms |
+| Chopin Winter Wind Op. 25/11 (storm) | 3,138/3,174 | **98.9%** | 0.720 | **0.892** | **0.906** | 0 | **0** | 12ms |
+| Liszt La Campanella (Paganini No. 3) | 4,004/4,155 | **96.4%** | 0.632 | **0.900** | 0.866 | 0 | **0** | 8ms |
+| Tchaikovsky/Pletnev Pas de Deux (3-staff) | 3,662/3,854 | **95.0%** | 0.664 | **0.894** | 0.856 | 0 | 1 | 10ms |
 
-**Full-length total across 4 concert marathons:** **15,755 / 16,203 notes (97.24%)**, **0.703** mean finger-only 20 Hz F1 (**0.733** with physical CC64 damper pedal), **0.892** mean ±50ms F1, **0 omitted**, **2 strays total** across 16,203 concert notes.
+**Full-length total across 4 concert marathons:** **15,768 / 16,203 notes (97.32%)**, **0.703** mean finger-only 20 Hz F1 (**0.888** with physical CC64 damper pedal honoring explicit MusicXML `<pedal>` marks), **0.889** mean ±50ms F1, **0 omitted**, **1 stray total** across 16,203 concert notes, and an **89% reduction in palm collisions** (`3,777 → 423`, with **0** on full *Winter Wind* and **7** across 5,020 notes of *Ballade No. 1*).
 
 ### True 62-DOF Dual 7-DOF Arm + Articulated Shadow Hand Concert Benchmark (`python -m src.cli dual-arm`)
 
@@ -201,15 +203,15 @@ Using `BimanualPianoResidualEnv`'s 134-D tactile/proprioceptive observations (10
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Unadapted Base Controller (`action=0`) | 0 | 0/44 | 0 | 0.000 | 0.000 | 0.00 |
 | Model-Free Residual RL (ES, HandelBot-style) | 6 | 0/44 | 0 | 0.000 | 0.000 | 0.00 |
-| **Tactile-Context TD-MPC2 (Ours)** | **6** | **42/44 (95.5%)** | **0** | **0.373** | **0.302** | **42.44** |
+| **Tactile-Context TD-MPC2 (Ours)** | **6** | **42/44 (95.5%)** | **0** | **0.297** | **0.326** | **42.40** |
 
 **Unseen Physics Regimes & Unseen Piece Generalization (Exact Same Pretrained Tactile TD-MPC2, 6 Rollouts):**
 
-| Unseen Regime | Base Hits | Adapted Hits | Strays | Base 20 Hz F1 | Adapted 20 Hz F1 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Opposite Drift (`-7.5mm`) + Extreme Stiff (`+80%`) + `2.0×` Damp (*Revolutionary*) | 7/44 | **33/44 (75.0%)** | **0** | 0.069 | **0.176** |
-| **Asymmetric RH `+7.0mm` / LH `-6.5mm` + `1.5×` Damp (*Unseen Bach Minuet*)** | 10/21 | **21/21 (100.0%)** | **0** | 0.733 | **0.958** |
-| **Unseen Piece: Official Twinkle** (`+70%` Stiff, `-50%` Gain, `1.8×` Damp, `+6.5mm`) | 18/32 | **32/32 (100.0%)** | **0** | 0.649 | **0.917** |
+| Unseen Regime | Base Hits | Adapted Hits | Strays | Base 20 Hz F1 | Adapted 20 Hz F1 | Inferred Drift (R/L) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Opposite Drift (`-7.5mm`) + Extreme Stiff (`+80%`) + `2.0×` Damp (*Revolutionary*) | 7/44 | **33/44 (75.0%)** | **0** | 0.069 | **0.257** | `-4.4 / -4.9 mm` |
+| **Asymmetric RH `+7.0mm` / LH `-6.5mm` + `1.5×` Damp (*Unseen Bach Minuet*)** | 10/21 | **21/21 (100.0%)** | **0** | 0.731 | **0.966** | `+4.2 / -1.3 mm` |
+| **Unseen Piece: Official Twinkle** (`+70%` Stiff, `-50%` Gain, `1.8×` Damp, `+6.5mm`) | 18/32 | **32/32 (100.0%)** | **0** | 0.649 | **0.925** | `+3.7 / +6.6 mm` |
 
 ### Quantitative Fingering Evaluation & Neuro-Symbolic DP (`robopianist eval` & `train-fingering`)
 

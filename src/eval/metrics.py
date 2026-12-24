@@ -539,9 +539,12 @@ def compute_pig_multi_annotator_metrics(
     Args:
         pred_fingers: Predicted finger sequence of length N (1..5 or None).
         gt_annotators: List of P human pianist ground-truth sequences of length N.
-            Positions where an annotator has `None` are ignored for that annotator.
+            Positions where an annotator has `None` are ignored for `M_gen`/`M_high`
+            for that annotator; for `M_rec`, unannotated positions in an annotator
+            yield 0 match credit (so the DP path must rely on annotated pianists).
+            Annotators with zero non-None annotations are excluded.
     """
-    valid_gts = [g for g in gt_annotators if g]
+    valid_gts = [g for g in gt_annotators if g and any(x is not None for x in g)]
     if not pred_fingers or not valid_gts:
         return PIGMultiAnnotatorMetrics(0.0, 0.0, 0.0, 0.0, 0, 0)
 

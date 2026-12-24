@@ -208,33 +208,28 @@ class BiomechanicalHand:
         if ty_lo > ty_hi + 1e-9:
             return None
 
-        # Extra thumb-specific Y coupling check: when thumb reaches close to
-        # the index finger (local x > -0.095 on RH), its tip sits further back
-        # in Y (y <= 0.28), so verify it still fits Y with fingers 2..5 in chords.
+        # Exact thumb-specific Y coupling across the entire feasible [tx_lo, tx_hi] interval:
+        # When the thumb reaches close to the index finger (local_x > -0.095 on RH), its tip
+        # sits further back in Y (th_y_hi drops linearly from 0.340 at -0.095 to 0.260 at -0.055).
+        # Tighten [tx_lo, tx_hi] analytically to the sub-interval where Y remains feasible.
         if len(pairs) >= 2:
             for pitch, finger in pairs:
                 if finger == 1 and not self.is_black_key(pitch):
-                    # Optimal tx estimate inside [tx_lo, tx_hi]
-                    tx_mid = 0.5 * (tx_lo + tx_hi)
-                    local_x = self.key_x(pitch) - tx_mid
-                    if self.hand == "left":
-                        local_x = -local_x
-                    if local_x > -0.095:
-                        # Thumb Y max drops linearly from 0.34 at -0.095 to 0.26 at -0.055
-                        frac = min(1.0, max(0.0, (local_x - (-0.095)) / 0.040))
-                        th_y_hi = 0.340 - 0.080 * frac
-                        # Re-check Y feasibility with tighter thumb Y bound
-                        ty_lo_c = -1e9
-                        ty_hi_c = 1e9
-                        for p2, f2 in pairs:
-                            b2 = self.is_black_key(p2)
-                            fy_l, fy_h = self.finger_y_bounds(f2, b2)
-                            if f2 == 1 and not b2:
-                                fy_h = min(fy_h, th_y_hi)
-                            ky_l, ky_h = BLACK_KEY_Y_SAFE if b2 else WHITE_KEY_Y_SAFE
-                            ty_lo_c = max(ty_lo_c, ky_l - fy_h)
-                            ty_hi_c = min(ty_hi_c, ky_h - fy_l)
-                        if ty_lo_c > ty_hi_c + 1e-9:
+                    # Required minimum th_y_hi so WHITE_KEY_Y_SAFE[0] - th_y_hi <= ty_hi
+                    req_th_y_hi = WHITE_KEY_Y_SAFE[0] - ty_hi
+                    if req_th_y_hi > 0.340 + 1e-9:
+                        return None
+                    if req_th_y_hi > 0.260:
+                        # 0.340 - 0.080 * ((local_x + 0.095) / 0.040) >= req_th_y_hi
+                        max_local_x = -0.095 + 0.040 * (0.340 - req_th_y_hi) / 0.080
+                        kx_th = self.key_x(pitch)
+                        if self.hand == "right":
+                            # local_x = kx_th - tx <= max_local_x  =>  tx >= kx_th - max_local_x
+                            tx_lo = max(tx_lo, kx_th - max_local_x)
+                        else:
+                            # local_x = tx - kx_th <= max_local_x  =>  tx <= kx_th + max_local_x
+                            tx_hi = min(tx_hi, kx_th + max_local_x)
+                        if tx_lo > tx_hi + 1e-9:
                             return None
 
         return (min(tx_lo, tx_hi), max(tx_lo, tx_hi))

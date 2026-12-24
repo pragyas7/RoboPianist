@@ -318,8 +318,9 @@ if HAS_TORCH:
             self.encoder = _mlp(obs_dim, hidden_dim, latent_dim, simnorm_dim=simnorm_dim)
 
             # Permutation-invariant, PIECE-INVARIANT online physics context encoder over
-            # trailing tactile/lag/contact-error channels (last 24-D of obs) + act + symlog(r) + tactile
-            self.ctx_obs_dim = min(24, int(obs_dim))
+            # non-tactile trailing lag/contact-error channels (last 14-D of 134-D obs) + act + symlog(r) + tactile
+            # (eliminates duplicating the 10-D tactile slice already passed via `tactile`)
+            self.ctx_obs_dim = 14 if int(obs_dim) >= 24 else min(14, int(obs_dim))
             ctx_in = self.ctx_obs_dim + act_dim + 1 + tactile_dim
             self.ctx_step_enc = nn.Sequential(
                 nn.Linear(ctx_in, 128),
@@ -722,6 +723,7 @@ class TDMPC2WorldModel:
         tactile: Optional[np.ndarray] = None,
         done: Optional[np.ndarray] = None,
         episode_id: Optional[np.ndarray] = None,
+        context_group_id: Optional[np.ndarray] = None,
         phys_params: Optional[np.ndarray] = None,
         context_window: int = 24,
         horizon: int = 3,
@@ -759,10 +761,18 @@ class TDMPC2WorldModel:
         else:
             phys_t = None
 
-        # Precompute index table per episode for fast online context sampling
+        # Precompute index tables per episode and per multi-probe physics context group
         ep_to_indices: Dict[int, np.ndarray] = {}
         for eid in np.unique(ep_ids):
             ep_to_indices[int(eid)] = np.where(ep_ids == eid)[0]
+        if context_group_id is not None:
+            cg_ids = np.asarray(context_group_id, dtype=np.int32).reshape(-1)
+            cg_to_indices: Dict[int, np.ndarray] = {}
+            for gid in np.unique(cg_ids):
+                cg_to_indices[int(gid)] = np.where(cg_ids == gid)[0]
+        else:
+            cg_ids = ep_ids
+            cg_to_indices = ep_to_indices
         # Compute per-episode total returns for episode-level advantage weighting of pi(z, c)
         ep_ret_map: Dict[int, float] = {
             eid: float(np.sum(reward[idxs])) for eid, idxs in ep_to_indices.items()
@@ -819,10 +829,12 @@ class TDMPC2WorldModel:
             for s in range(0, len(perm_np), batch_size):
                 idx0_np = perm_np[s : s + batch_size]
                 bs = len(idx0_np)
-                # Sample K context transitions from the SAME episode for each batch element
+                # Sample K context transitions from multi-probe regime pool (70%) or single episode (30%)
                 ctx_idx_np = np.empty((bs, k_ctx), dtype=np.int64)
                 for bi, i0 in enumerate(idx0_np):
-                    pool = ep_to_indices[int(ep_ids[i0])]
+                    g_pool = cg_to_indices[int(cg_ids[i0])]
+                    e_pool = ep_to_indices[int(ep_ids[i0])]
+                    pool = g_pool if (len(g_pool) > len(e_pool) and rng_np.random() < 0.70) else e_pool
                     ctx_idx_np[bi] = rng_np.choice(pool, size=k_ctx, replace=(len(pool) < k_ctx))
 
                 idx0 = torch.from_numpy(idx0_np).to(self.device)
@@ -890,7 +902,7 @@ class TDMPC2WorldModel:
                     + 1.0 * rew_loss
                     + 0.5 * q_loss
                     + 1.5 * tac_loss
-                    + 2.5 * sysid_loss
+                    + 4.0 * sysid_loss
                     + 0.15 * cql_loss
                 )
                 self._wm_opt.zero_grad(set_to_none=True)
@@ -898,20 +910,27 @@ class TDMPC2WorldModel:
                 torch.nn.utils.clip_grad_norm_(self.net.parameters(), 10.0)
                 self._wm_opt.step()
 
-                # Context-conditioned policy prior update: conservative Q + strong return-weighted BC
-                z0_det = zs_for_pi[0]
+                # Horizon-wide context-conditioned policy prior update (h = 0..H-1, rho^h weighted)
                 c_det = c.detach()
-                a_pi0, ent0 = self.net.pi(z0_det, deterministic=False, ctx=c_det)
-                q_pi0 = self.net.q_values(z0_det, a_pi0, reduce="lcb", ctx=c_det)
-                with torch.no_grad():
-                    q_data = self.net.q_values(z0_det, act_t[idx0], reduce="mean", ctx=c_det)
-                    r_ep_b = ep_ret_t[idx0]
-                    r_norm = (r_ep_b - r_ep_b.mean()) / (r_ep_b.std() + 1e-3)
-                    adv = 0.4 * (q_data - q_data.mean()) + 1.0 * r_norm
-                    w_awbc = torch.clamp(torch.exp(1.5 * adv), 0.02, 10.0)
-                    w_awbc = w_awbc / (w_awbc.mean() + 1e-6)
-                bc_loss = (w_awbc * ((a_pi0 - act_t[idx0]) ** 2).mean(dim=-1)).mean()
-                pi_loss = (-0.05 * q_pi0.mean() + 4.0 * bc_loss - 5e-4 * ent0.mean())
+                pi_loss = torch.tensor(0.0, device=self.device)
+                w_sum = 0.0
+                for h in range(h_steps):
+                    ih = idx0 + h
+                    zh_det = zs_for_pi[h]
+                    wh = rho**h
+                    a_pih, enth = self.net.pi(zh_det, deterministic=False, ctx=c_det)
+                    q_pih = self.net.q_values(zh_det, a_pih, reduce="lcb", ctx=c_det)
+                    with torch.no_grad():
+                        q_data = self.net.q_values(zh_det, act_t[ih], reduce="mean", ctx=c_det)
+                        r_ep_b = ep_ret_t[ih]
+                        r_norm = (r_ep_b - r_ep_b.mean()) / (r_ep_b.std() + 1e-3)
+                        adv = 0.4 * (q_data - q_data.mean()) + 1.0 * r_norm
+                        w_awbc = torch.clamp(torch.exp(1.5 * adv), 0.02, 10.0)
+                        w_awbc = w_awbc / (w_awbc.mean() + 1e-6)
+                    bc_h = (w_awbc * ((a_pih - act_t[ih]) ** 2).mean(dim=-1)).mean()
+                    pi_loss = pi_loss + wh * (-0.05 * q_pih.mean() + 4.0 * bc_h - 5e-4 * enth.mean())
+                    w_sum += wh
+                pi_loss = pi_loss / max(w_sum, 1e-6)
                 self._pi_opt.zero_grad(set_to_none=True)
                 pi_loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.net.policy_head.parameters(), 5.0)

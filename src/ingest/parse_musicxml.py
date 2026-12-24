@@ -101,6 +101,89 @@ def _get_velocity_at_offset(
     return base
 
 
+def _extract_raw_midi_pedals(midi_path: str) -> List[Tuple[float, float]]:
+    """Extract real MIDI CC64 sustain-pedal `(down_sec, up_sec)` intervals from `.mid/.midi`."""
+    try:
+        mf = m21.midi.MidiFile()
+        mf.open(midi_path)
+        mf.read()
+        mf.close()
+    except Exception:
+        return []
+
+    tpq = max(1, int(getattr(mf, "ticksPerQuarterNote", 480) or 480))
+    tempo_events: List[Tuple[int, int]] = []  # (abs_tick, usec_per_beat)
+    cc64_events: List[Tuple[int, int]] = []   # (abs_tick, value)
+    max_tick = 0
+
+    for tr in mf.tracks:
+        cur_tick = 0
+        for ev in tr.events:
+            if isinstance(ev, m21.midi.DeltaTime):
+                cur_tick += int(ev.time)
+                if cur_tick > max_tick:
+                    max_tick = cur_tick
+                continue
+            if ev.type == m21.midi.MetaEvents.SET_TEMPO and getattr(ev, "data", None):
+                try:
+                    usec = int.from_bytes(ev.data, "big")
+                    if usec > 0:
+                        tempo_events.append((cur_tick, usec))
+                except Exception:
+                    pass
+            elif ev.type == m21.midi.ChannelVoiceMessages.CONTROLLER_CHANGE:
+                if getattr(ev, "parameter1", None) == 64:
+                    cc64_events.append((cur_tick, int(getattr(ev, "parameter2", 0))))
+
+    if not cc64_events:
+        return []
+
+    tempo_events.sort(key=lambda x: x[0])
+    if not tempo_events or tempo_events[0][0] > 0:
+        tempo_events.insert(0, (0, 500_000))  # 120 BPM default
+
+    # Build piecewise tick -> seconds table
+    segs: List[Tuple[int, float, float]] = []  # (start_tick, start_sec, sec_per_tick)
+    cur_sec = 0.0
+    prev_t, prev_us = tempo_events[0]
+    segs.append((prev_t, 0.0, (prev_us / 1e6) / float(tpq)))
+    for tk, us in tempo_events[1:]:
+        if tk == prev_t:
+            segs[-1] = (tk, cur_sec, (us / 1e6) / float(tpq))
+            prev_us = us
+            continue
+        cur_sec += (tk - prev_t) * ((prev_us / 1e6) / float(tpq))
+        segs.append((tk, cur_sec, (us / 1e6) / float(tpq)))
+        prev_t, prev_us = tk, us
+
+    seg_ticks = [s[0] for s in segs]
+
+    def _tick_to_sec(tick: int) -> float:
+        i = bisect.bisect_right(seg_ticks, tick) - 1
+        i = max(0, i)
+        st, ss, spt = segs[i]
+        return ss + (tick - st) * spt
+
+    cc64_events.sort(key=lambda x: x[0])
+    intervals: List[Tuple[float, float]] = []
+    cur_down: Optional[float] = None
+    for tk, val in cc64_events:
+        t_sec = _tick_to_sec(tk)
+        if val >= 64:
+            if cur_down is None:
+                cur_down = t_sec
+        else:
+            if cur_down is not None:
+                if t_sec > cur_down + 0.04:
+                    intervals.append((round(cur_down, 4), round(t_sec, 4)))
+                cur_down = None
+    if cur_down is not None:
+        end_sec = _tick_to_sec(max_tick)
+        if end_sec > cur_down + 0.04:
+            intervals.append((round(cur_down, 4), round(end_sec, 4)))
+    return intervals
+
+
 def _extract_raw_musicxml_pedals(
     musicxml_path: str,
     tempo_segments: List[Tuple[float, float, float]],
@@ -116,9 +199,11 @@ def _extract_raw_musicxml_pedals(
                 ]
                 if xml_names:
                     xml_bytes = zf.read(xml_names[0])
-        else:
+        elif musicxml_path.lower().endswith((".xml", ".musicxml")):
             with open(musicxml_path, "rb") as f:
                 xml_bytes = f.read()
+        else:
+            return []
     except Exception:
         return []
     if not xml_bytes:
@@ -130,6 +215,7 @@ def _extract_raw_musicxml_pedals(
         return []
 
     raw_events: List[Tuple[float, str]] = []
+    max_piece_ql = 0.0
     for part in root.findall(".//part"):
         divisions = 1
         measure_start_ql = 0.0
@@ -181,6 +267,7 @@ def _extract_raw_musicxml_pedals(
                         except ValueError:
                             pass
             measure_start_ql = max_ql
+            max_piece_ql = max(max_piece_ql, max_ql)
 
     raw_events.sort(key=lambda x: x[0])
     intervals: List[Tuple[float, float]] = []
@@ -198,6 +285,10 @@ def _extract_raw_musicxml_pedals(
             if t_sec > cur_down + 0.05:
                 intervals.append((round(cur_down, 4), round(t_sec, 4)))
             cur_down = None
+    if cur_down is not None:
+        end_sec = _offset_to_seconds(max_piece_ql, tempo_segments)
+        if end_sec > cur_down + 0.05:
+            intervals.append((round(cur_down, 4), round(end_sec, 4)))
     return intervals
 
 
@@ -205,12 +296,18 @@ def extract_pedal_marks(
     score: m21.stream.Score,
     musicxml_path: Optional[str] = None,
 ) -> List[Tuple[float, float]]:
-    """Extract explicit sustain-pedal (down_sec, up_sec) intervals from MusicXML."""
+    """Extract explicit sustain-pedal (down_sec, up_sec) intervals from MusicXML or MIDI CC64."""
     tempo_segments = _build_tempo_map(score)
     if musicxml_path:
-        raw_ped = _extract_raw_musicxml_pedals(musicxml_path, tempo_segments)
-        if raw_ped:
-            return raw_ped
+        low = musicxml_path.lower()
+        if low.endswith((".mid", ".midi")):
+            midi_ped = _extract_raw_midi_pedals(musicxml_path)
+            if midi_ped:
+                return midi_ped
+        else:
+            raw_ped = _extract_raw_musicxml_pedals(musicxml_path, tempo_segments)
+            if raw_ped:
+                return raw_ped
 
     events: List[Tuple[float, str]] = []
     for el in score.recurse():
@@ -238,6 +335,14 @@ def extract_pedal_marks(
             if t_sec > cur_down + 0.05:
                 intervals.append((round(cur_down, 4), round(t_sec, 4)))
             cur_down = None
+    if cur_down is not None:
+        try:
+            end_ql = float(score.highestTime)
+            end_sec = _offset_to_seconds(end_ql, tempo_segments)
+            if end_sec > cur_down + 0.05:
+                intervals.append((round(cur_down, 4), round(end_sec, 4)))
+        except Exception:
+            pass
     return intervals
 
 def _safe_measure_number(n: m21.base.Music21Object) -> Optional[int]:
@@ -439,6 +544,32 @@ def _redistribute_shared_staff(note_infos: List[NoteInfo], onset_eps: float = 1e
             lh_anchor = 0.6 * lh_anchor + 0.4 * (sum(lh_p) / len(lh_p))
 
 
+def _build_key_sig_map(part: m21.stream.Part) -> List[Tuple[float, int]]:
+    """Extract sorted `(offset_ql, sharps)` key-signature timeline for diatonic ornament expansion."""
+    ks_list: List[Tuple[float, int]] = []
+    for ks in part.recurse().getElementsByClass(m21.key.KeySignature):
+        try:
+            off = float(ks.getOffsetInHierarchy(part))
+            ks_list.append((off, int(ks.sharps)))
+        except Exception:
+            continue
+    ks_list.sort(key=lambda x: x[0])
+    if not ks_list or ks_list[0][0] > 0.0:
+        ks_list.insert(0, (0.0, 0))
+    return ks_list
+
+
+def _diatonic_upper_neighbor(midi: int, offset_ql: float, ks_map: List[Tuple[float, int]]) -> int:
+    """Return key-signature-aware diatonic upper neighbor (`midi + 1` or `midi + 2`)."""
+    idx = bisect.bisect_right(ks_map, (offset_ql, 99)) - 1
+    sharps = ks_map[max(0, idx)][1] if ks_map else 0
+    diatonic_pcs = {(k * 7) % 12 for k in range(sharps - 1, sharps + 6)}
+    pc = int(midi) % 12
+    if ((pc + 1) % 12) in diatonic_pcs and ((pc + 2) % 12) not in diatonic_pcs:
+        return min(108, int(midi) + 1)
+    return min(108, int(midi) + 2)
+
+
 def extract_note_table(score: m21.stream.Score) -> List[NoteInfo]:
     note_infos: List[NoteInfo] = []
     tempo_segments = _build_tempo_map(score)
@@ -450,6 +581,7 @@ def extract_note_table(score: m21.stream.Score) -> List[NoteInfo]:
         part_staff = _infer_part_staff(part, p_idx, num_parts)
         vel_map = _build_velocity_map(part)
         wedges = _build_wedge_map(part)
+        ks_map = _build_key_sig_map(part)
         flat_part = part.flatten()
         # Count consecutive grace notes per symbolic offset so runs stagger sequentially
         part_notes = list(flat_part.notes)
@@ -581,13 +713,13 @@ def extract_note_table(score: m21.stream.Score) -> List[NoteInfo]:
                     articulation=artic_name,
                 )
                 note_infos.append(ni)
-                # Expand explicit trills/mordents on sustained single notes into playable turns
-                if (has_trill or has_mordent) and not is_grace and dur_sec >= 0.32 and midi + 2 <= 108:
+                # Expand explicit trills/mordents on sustained single notes into key-aware turns
+                if (has_trill or has_mordent) and not is_grace and dur_sec >= 0.32 and midi + 1 <= 108:
                     step_sec = 0.095
                     n_turns = 2 if has_mordent else min(4, max(2, int(dur_sec / step_sec)))
                     ni.duration_sec = step_sec * 0.9
                     ni.duration = max(0.04, dur_ql_eff / n_turns)
-                    upper = midi + 2
+                    upper = _diatonic_upper_neighbor(midi, onset, ks_map)
                     for tk in range(1, n_turns):
                         tp = upper if (tk % 2 == 1) else midi
                         t_off_sec = onset_sec + tk * step_sec

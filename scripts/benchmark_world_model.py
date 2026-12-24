@@ -192,7 +192,7 @@ def _oracle_comp_action(
 
 def collect_multi_piece_dr_buffer(
     piece_indices: Tuple[int, ...] = (0, 2, 3, 9, 12),
-    regimes_per_piece: int = 4,
+    regimes_per_piece: int = 6,
     seed: int = 11,
 ) -> Dict[str, np.ndarray]:
     """Collect multi-piece domain-randomized transitions + 10-D tactile forces + 5-D physics labels.
@@ -201,13 +201,14 @@ def collect_multi_piece_dr_buffer(
       - mode 0: active negative lateral probe (`dx=-0.60, fg=+0.60`) — independent of true drift!
       - mode 1: active positive lateral probe (`dx=+0.60, fg=+0.60`) — independent of true drift!
       - mode 2: physics-compensated rollout — teaches dynamics/R/Q/tactile/prior the optimal law.
-    Because modes 0 & 1 are independent of `phys_params`, the piece-invariant tactile context
-    encoder cannot shortcut via `-act[0]` and must infer physics strictly from tactile, tracking-lag,
-    and contact-error feedback!
+    Modes 0 & 1 share a `context_group_id` so the tactile context encoder learns to contrast
+    opposite active probes directly (matching test-time dual-probe SysID) without ever seeing
+    `comp_act` in its probe pool!
     """
     rng = np.random.default_rng(seed)
-    obs_l, act_l, next_l, rew_l, tac_l, done_l, ep_l, phys_l = [], [], [], [], [], [], [], []
+    obs_l, act_l, next_l, rew_l, tac_l, done_l, ep_l, cg_l, phys_l = [], [], [], [], [], [], [], [], []
     ep_counter = 0
+    cg_counter = 0
     neg_probe = np.array(
         [-0.60, 0, 0, 0.60, 0.60, 0.60, 0.60, 0.60, -0.60, 0, 0, 0.60, 0.60, 0.60, 0.60, 0.60],
         dtype=np.float32,
@@ -227,13 +228,19 @@ def collect_multi_piece_dr_buffer(
         for k in range(regimes_per_piece):
             stiff = float(rng.uniform(0.80, 1.95))
             gain = float(rng.uniform(0.42, 1.10))
-            damp = float(rng.uniform(0.80, 2.20))
-            if k % 2 == 0:
+            damp = float(rng.uniform(0.80, 2.30))
+            if k % 3 == 0:
+                # Asymmetric opposite-sign RH/LH drift
                 rh_drift = float(rng.uniform(-0.0085, 0.0085))
                 lh_drift = float(rng.uniform(-0.0085, 0.0085))
+            elif k % 3 == 1:
+                # Strong negative / opposite drift regime
+                d_neg = float(rng.uniform(-0.0085, -0.0035))
+                rh_drift, lh_drift = d_neg, d_neg
             else:
-                d_sym = float(rng.uniform(-0.0085, 0.0085))
-                rh_drift, lh_drift = d_sym, d_sym
+                # Strong positive drift regime
+                d_pos = float(rng.uniform(+0.0035, +0.0085))
+                rh_drift, lh_drift = d_pos, d_pos
             phys_vec = encode_phys_vector(stiff, gain, rh_drift, lh_drift, damp)
             p_env = PerturbedPianoEnv(
                 events=ev_win,
@@ -247,7 +254,12 @@ def collect_multi_piece_dr_buffer(
                 key_damp_scale=damp,
             )
             comp_act = _oracle_comp_action(stiff, gain, rh_drift, lh_drift, damp, gantry_res_m=0.010)
+            probe_group_id = cg_counter
+            cg_counter += 1
             for mode, bias in enumerate((neg_probe, pos_probe, comp_act)):
+                cur_cg = probe_group_id if mode < 2 else cg_counter
+                if mode == 2:
+                    cg_counter += 1
                 o, _ = p_env.reset(seed=ep_counter)
                 noise_std = 0.05 if mode < 2 else 0.07
                 done = False
@@ -263,6 +275,7 @@ def collect_multi_piece_dr_buffer(
                     tac_l.append(info["tactile"])
                     done_l.append(1.0 if done else 0.0)
                     ep_l.append(ep_counter)
+                    cg_l.append(cur_cg)
                     phys_l.append(phys_vec)
                     o = no
                     if trunc:
@@ -277,6 +290,7 @@ def collect_multi_piece_dr_buffer(
         "tactile": np.stack(tac_l),
         "done": np.asarray(done_l, dtype=np.float32),
         "episode_id": np.asarray(ep_l, dtype=np.int32),
+        "context_group_id": np.asarray(cg_l, dtype=np.int32),
         "phys_params": np.stack(phys_l),
         "episodes": ep_counter,
     }
@@ -482,9 +496,9 @@ def adapt_and_eval_torch(
         if rollouts >= 4:
             cand4 = best_bias.copy()
             # Push lateral alignment slightly further along winning sign + stronger stiffness if still missing notes
-            cand4[0] = float(np.clip(cand3[0] * 1.08 - 0.25 * d3["slip_rh"], -0.92, 0.92))
-            cand4[8] = float(np.clip(cand3[8] * 1.08 - 0.25 * d3["slip_lh"], -0.92, 0.92))
-            fg_boost = float(np.clip(fg_est + 0.16, 0.65, 0.95))
+            cand4[0] = float(np.clip(cand3[0] * 1.12 - 0.25 * d3["slip_rh"], -0.92, 0.92))
+            cand4[8] = float(np.clip(cand3[8] * 1.12 - 0.25 * d3["slip_lh"], -0.92, 0.92))
+            fg_boost = float(np.clip(fg_est + 0.20 + 0.15 * max(d3["def_rh"], d3["def_lh"]), 0.72, 0.98))
             cand4[3:8] = fg_boost
             cand4[11:16] = fg_boost
             _run_ep(
@@ -663,7 +677,7 @@ def main() -> None:
             device=args.device,
         )
         if args.multi_piece:
-            dr_buf = collect_multi_piece_dr_buffer(regimes_per_piece=4, seed=11)
+            dr_buf = collect_multi_piece_dr_buffer(regimes_per_piece=6, seed=11)
             pre_stats = wm.fit(
                 dr_buf["obs"],
                 dr_buf["act"],
@@ -672,10 +686,11 @@ def main() -> None:
                 tactile=dr_buf["tactile"],
                 done=dr_buf["done"],
                 episode_id=dr_buf["episode_id"],
+                context_group_id=dr_buf["context_group_id"],
                 phys_params=dr_buf["phys_params"],
-                context_window=24,
+                context_window=32,
                 horizon=3,
-                epochs=40,
+                epochs=50,
                 batch_size=128,
             )
             print(

@@ -280,49 +280,55 @@ def load_musicxml_fingerings(
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], int]:
     """Extract full-context RH & LH events with real human `<fingering>` annotations from MusicXML.
 
+    Uses the full multi-tempo timeline (`_build_tempo_map`), skips tie continuations, and aligns
+    chord-level or per-note `<fingering>` tags accurately to their exact MIDI pitches.
     Unannotated notes receive `None` in `fingering` so `DPSolver` solves the authentic surrounding
     score while evaluation compares strictly against human-annotated notes.
     """
     import warnings
     import music21 as m21
+    from src.ingest.parse_musicxml import (
+        _build_tempo_map,
+        _infer_part_staff,
+        _infer_staff,
+        _is_attack,
+        _offset_to_seconds,
+    )
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         score = m21.converter.parse(path)
 
-    # Estimate seconds per quarter-length from first MetronomeMark (default 120 BPM)
-    sec_per_ql = 0.5
-    for mm in score.recurse().getElementsByClass(m21.tempo.MetronomeMark):
-        if mm.number and mm.number > 0:
-            sec_per_ql = 60.0 / float(mm.number)
-            break
-
+    tempo_segments = _build_tempo_map(score)
     buckets: Dict[Tuple[int, float], Dict[int, Optional[int]]] = defaultdict(dict)
     n_annotated = 0
 
+    def _extract_fgs(obj: Any) -> List[int]:
+        return [
+            int(str(a.fingerNumber).strip())
+            for a in (getattr(obj, "articulations", None) or [])
+            if isinstance(a, m21.articulations.Fingering)
+            and str(getattr(a, "fingerNumber", "")).strip() in ("1", "2", "3", "4", "5")
+        ]
+
     parts = list(score.parts) if score.parts else [score]
+    num_parts = len(parts)
     for p_idx, part in enumerate(parts):
+        part_staff = _infer_part_staff(part, p_idx, num_parts) if isinstance(part, m21.stream.Part) else None
         for el in part.recurse().notes:
             try:
                 off = float(el.getOffsetInHierarchy(part))
             except Exception:
                 continue
-            onset_sec = round(off * sec_per_ql, 3)
-            # Determine staff (1 = RH, 2 = LH)
-            staff_num = getattr(el, "staffNumber", None)
-            if staff_num is None:
-                staff_num = 1 if p_idx == 0 else 2
-            staff = 1 if int(staff_num) == 1 else 2
-
-            fgs = [
-                int(str(a.fingerNumber).strip())
-                for a in el.articulations
-                if isinstance(a, m21.articulations.Fingering)
-                and str(getattr(a, "fingerNumber", "")).strip() in ("1", "2", "3", "4", "5")
-            ]
+            onset_sec = round(_offset_to_seconds(off, tempo_segments), 3)
 
             if isinstance(el, m21.note.Note):
+                if not _is_attack(el):
+                    continue
                 midi = int(el.pitch.midi)
+                staff_raw = _infer_staff(el, midi, part_staff=part_staff)
+                staff = 1 if (staff_raw == 1 or (staff_raw == 0 and midi >= 60)) else 2
+                fgs = _extract_fgs(el)
                 fg_val = fgs[0] if fgs else None
                 prev = buckets[(staff, onset_sec)].get(midi)
                 if fg_val is not None or prev is None:
@@ -330,9 +336,21 @@ def load_musicxml_fingerings(
                         n_annotated += 1
                     buckets[(staff, onset_sec)][midi] = fg_val
             elif isinstance(el, m21.chord.Chord):
-                midis = sorted(int(pt.midi) for pt in el.pitches)
-                for idx_m, midi in enumerate(midis):
-                    fg_val = fgs[idx_m] if idx_m < len(fgs) else None
+                chord_notes = [cn for cn in el.notes if _is_attack(cn)]
+                if not chord_notes:
+                    continue
+                # Prefer per-note fingerings attached directly to each chord note; fall back to chord-level list
+                chord_fgs = _extract_fgs(el)
+                per_note_fgs = [_extract_fgs(cn) for cn in chord_notes]
+                has_per_note = any(per_note_fgs)
+                for idx_m, cn in enumerate(chord_notes):
+                    midi = int(cn.pitch.midi)
+                    staff_raw = _infer_staff(cn, midi, part_staff=part_staff)
+                    staff = 1 if (staff_raw == 1 or (staff_raw == 0 and midi >= 60)) else 2
+                    if has_per_note:
+                        fg_val = per_note_fgs[idx_m][0] if per_note_fgs[idx_m] else None
+                    else:
+                        fg_val = chord_fgs[idx_m] if idx_m < len(chord_fgs) else None
                     prev = buckets[(staff, onset_sec)].get(midi)
                     if fg_val is not None or prev is None:
                         if fg_val is not None and prev is None:
