@@ -406,6 +406,10 @@ class DualArmConcertPlayer:
     """
 
     # Exact rigid offset from virtual gantry origin (scene_shadow.xml) to wrist site (scene_dual_arm.xml)
+    # Predictive strike trigger tuning for arm-driven wrists, which decelerate into their targets
+    # more slowly than the gantry (the gantry defaults added strays on the dual-arm Revolutionary)
+    PREDICT_ETA_SAFETY = 3.5
+    PREDICT_CONTACT_TOL_M = 0.0015
     RH_GANTRY_TO_WRIST = np.array([-0.010, 0.213, 0.0], dtype=float)
     LH_GANTRY_TO_WRIST = np.array([+0.010, 0.213, 0.0], dtype=float)
 
@@ -423,6 +427,10 @@ class DualArmConcertPlayer:
 
         # Reference Shadow Hand kinematic/FSM planner (read-only physics; synced live from 62-DOF data!)
         self.ref_player = HandPlayer()
+        for ref_arm in (self.ref_player.rh, self.ref_player.lh):
+            if ref_arm is not None:
+                ref_arm.predict_eta_safety = self.PREDICT_ETA_SAFETY
+                ref_arm.predict_contact_tol = self.PREDICT_CONTACT_TOL_M
 
         # Build fast joint/actuator/key/sensor index maps on the real 62-DOF model
         self._key_q: Dict[int, int] = {}

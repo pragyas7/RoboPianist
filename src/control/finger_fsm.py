@@ -35,6 +35,19 @@ RELEASE_SPEED_SCALE_FAST = 1.65
 RETRACT_KP_MULT = 2.10
 # Online per-finger strike-velocity calibration from physical key-velocity feedback
 ADAPTIVE_VELOCITY = True
+# Predictive strike trigger in fast passages: commit while the gantry is still converging when its
+# estimated time-to-alignment fits within the slowest finger's time-to-key-contact, and delay each
+# finger by (time-to-alignment - its own time-to-contact). The safety factor is the measured p95
+# ratio of actual to constant-velocity arrival time for the decelerating gantry (median 1.35).
+PREDICTIVE_TRIGGER = True
+PREDICT_ETA_SAFETY = 1.65
+FINGER_CONTACT_S = {1: 0.030, 2: 0.010, 3: 0.010, 4: 0.012, 5: 0.010}
+PREDICT_TRIGGER_X_CAP_M = 0.015
+PREDICT_TRIGGER_Y_CAP_M = 0.020
+PREDICT_TRIGGER_SPEED_MULT = 2.5
+PREDICT_CONTACT_TOL_M = 0.0025
+# Thumb strike-stiffness multiplier in fast passages (other fingers use 2.10)
+THUMB_FAST_STRIKE_KP_MULT = 3.5
 
 
 @dataclass
@@ -50,6 +63,10 @@ class ActiveFingerNote:
     down_at: Optional[float] = None
     press_at: float = 0.0
     is_fast: bool = False
+    # Predictive trigger: descent is held until the gantry's live time-to-alignment fits the
+    # finger's time-to-contact (re-checked every tick, then committed)
+    predictive: bool = False
+    align_tol: float = ALIGN_TOL
 
 
 class AdaptiveLeadController:
@@ -107,6 +124,15 @@ class AdaptiveVelocityController:
         err = (float(score_vel) - float(phys_vel)) / 100.0
         g = self.gain.get(key, 1.0) * float(np.exp(self.rate * err))
         self.gain[key] = float(np.clip(g, self.lo, self.hi))
+
+
+def _align_eta(err: float, vel: float, tol: float, safety: float = PREDICT_ETA_SAFETY) -> float:
+    """Conservative time until a converging gantry axis error `err` falls within `tol`."""
+    if abs(err) <= tol:
+        return 0.0
+    if err * vel >= 0.0 or abs(vel) < 1e-3:
+        return float("inf")
+    return safety * (abs(err) - tol) / abs(vel)
 
 
 def slew(current: np.ndarray, target: np.ndarray, max_step: float) -> np.ndarray:
@@ -192,8 +218,15 @@ def step_arm_control(
     cur_tx = float(arm.data.qpos[arm._joint_q[arm._gantry_map["tx"]]])
     cur_ty = float(arm.data.qpos[arm._joint_q[arm._gantry_map["ty"]]])
     cur_tz = float(arm.data.qpos[arm._joint_q[arm._gantry_map["tz"]]])
-    gantry_vx = abs(cur_tx - arm._prev_tx) / dt if (arm._prev_tx is not None and dt > 0.0) else 0.0
+    gantry_vx_signed = (cur_tx - arm._prev_tx) / dt if (arm._prev_tx is not None and dt > 0.0) else 0.0
+    gantry_vx = abs(gantry_vx_signed)
+    prev_ty = getattr(arm, "_prev_ty", None)
+    gantry_vy_signed = (cur_ty - prev_ty) / dt if (prev_ty is not None and dt > 0.0) else 0.0
     arm._prev_tx = cur_tx
+    arm._prev_ty = cur_ty
+    # Per-arm predictive-trigger tuning (e.g. speed-limited 7-DOF arms decelerate differently)
+    eta_safety = getattr(arm, "predict_eta_safety", None) or PREDICT_ETA_SAFETY
+    contact_tol = getattr(arm, "predict_contact_tol", None) or PREDICT_CONTACT_TOL_M
 
     p = arm.prefix
 
@@ -398,6 +431,27 @@ def step_arm_control(
             )
             xy_ok = abs(cur_tx - pose.tx) <= align_tol and abs(cur_ty - pose.ty) <= 0.006
             speed_ok = gantry_vx <= speed_gate
+            eta = 0.0
+            if is_fast and not (xy_ok and speed_ok) and PREDICTIVE_TRIGGER:
+                # Predictive trigger: in fast passages, commit to the strike while the gantry is still
+                # converging, then schedule each finger so it reaches the key only once the hand is
+                # aligned (slow thumb strikes start immediately, quick fingers wait).
+                ex = cur_tx - pose.tx
+                ey = cur_ty - pose.ty
+                eta = max(
+                    _align_eta(ex, gantry_vx_signed, align_tol, eta_safety),
+                    _align_eta(ey, gantry_vy_signed, 0.006, eta_safety),
+                )
+                max_travel = max(FINGER_CONTACT_S[n.finger] for n in cl)
+                if (
+                    eta <= max_travel
+                    and abs(ex) <= align_tol + PREDICT_TRIGGER_X_CAP_M
+                    and abs(ey) <= 0.006 + PREDICT_TRIGGER_Y_CAP_M
+                ):
+                    xy_ok = True
+                    speed_ok = gantry_vx <= speed_gate * PREDICT_TRIGGER_SPEED_MULT
+                else:
+                    eta = 0.0
             j4_ok = True
             for n in cl:
                 if n.finger != 1:
@@ -448,6 +502,8 @@ def step_arm_control(
                         min_dwell=min_dwell,
                         press_at=press_at,
                         is_fast=is_fast,
+                        predictive=eta > 0.0,
+                        align_tol=align_tol,
                     )
                 arm._triggered_clusters.add(c_idx)
                 goal_tz = TZ_PRESS
@@ -468,6 +524,17 @@ def step_arm_control(
     for f in range(1, 6):
         act = arm._active[f]
         if act is not None:
+            if act.predictive and act.down_at is None and t >= act.press_at:
+                # A still-moving hand must be closer than the static alignment tolerance at contact
+                eta_now = max(
+                    _align_eta(cur_tx - act.pose_tx, gantry_vx_signed, min(act.align_tol, contact_tol), eta_safety),
+                    _align_eta(cur_ty - act.pose_ty, gantry_vy_signed, 0.006, eta_safety),
+                )
+                if eta_now > FINGER_CONTACT_S[f]:
+                    act.press_at = t + dt
+                    act.deadline = max(act.deadline, act.press_at + 0.042)
+                else:
+                    act.predictive = False
             if t >= act.press_at:
                 goal_joints.update(act.press_joints)
             else:
@@ -620,7 +687,7 @@ def step_arm_control(
             base_kp = arm._base_flex_kp[aid]
             base_kv = arm._base_flex_kv[aid]
             if striking or retracting:
-                base_mult = 2.25 if (f == 1 and act is not None and act.is_fast) else 2.10
+                base_mult = THUMB_FAST_STRIKE_KP_MULT if (f == 1 and act is not None and act.is_fast) else 2.10
                 kp_f = base_kp * (base_mult * v_gain if striking else RETRACT_KP_MULT)
                 kv_f = base_kv * (1.15 if f == 1 else 1.00)
             elif holding:

@@ -390,6 +390,7 @@ class _HandArm:
 
         self._rest_pose = first_pose
         self._prev_tx: Optional[float] = None
+        self._prev_ty: Optional[float] = None
         self._max_travel_z = 0.0
         self._lead_ctrl = _AdaptiveLeadController()
         self._vel_ctrl = _AdaptiveVelocityController() if _finger_fsm.ADAPTIVE_VELOCITY else None
