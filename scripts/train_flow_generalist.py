@@ -1772,8 +1772,8 @@ def main() -> None:
 
         # Evaluate closed-loop MuJoCo performance on In-Dist + ALL Held-Out Unseen pieces
         print("\n=== Zero-Shot Closed-Loop MuJoCo Evaluation (No Teacher FSM at Test Time) ===")
-        print("| Split | Piece | 20Hz F1 | ±50ms Onset F1 | Strikes/Planned |")
-        print("| --- | --- | ---: | ---: | ---: |")
+        print("| Split | Piece | 20Hz F1 | ±50ms Onset F1 | Hits/Planned | Strays |")
+        print("| --- | --- | ---: | ---: | ---: | ---: |")
         for in_pid in train_pids[:2]:
             ent = _resolve_entry_for_pid(data, in_pid)
             if ent is None:
@@ -1790,7 +1790,7 @@ def main() -> None:
             )
             print(
                 f"| In-Dist | {r_in['title']} | {r_in['frame_f1']:.3f} | {r_in['onset_f1']:.3f} | "
-                f"{r_in['strikes']}/{r_in['planned']} |",
+                f"{r_in['hits']}/{r_in['planned']} | {r_in['strays']} |",
                 flush=True,
             )
         unseen_f1s, unseen_of1s = [], []
@@ -1812,7 +1812,7 @@ def main() -> None:
             unseen_of1s.append(r_un["onset_f1"])
             print(
                 f"| **Unseen Zero-Shot** | {r_un['title']} | **{r_un['frame_f1']:.3f}** | "
-                f"**{r_un['onset_f1']:.3f}** | {r_un['strikes']}/{r_un['planned']} |",
+                f"**{r_un['onset_f1']:.3f}** | {r_un['hits']}/{r_un['planned']} | {r_un['strays']} |",
                 flush=True,
             )
         if unseen_f1s:
