@@ -19,6 +19,11 @@ MIN_HOLD = 0.16
 CHORD_WINDOW = 0.03
 
 
+
+# Max lateral offset (m) of the hand from a single white-key note's ideal pose that motion
+# smoothing may use in fast passages (finger abduction must cover it without nearing the key edge)
+SINGLE_FINGER_TX_SLACK_FAST = 0.008
+
 @dataclass
 class ScheduledNote:
     pitch: int
@@ -446,7 +451,7 @@ def plan_clusters(
                 tx_los[i] = max(tx_los[i], tx_ideals[i] - half_w)
                 tx_his[i] = min(tx_his[i], tx_ideals[i] + half_w)
             elif kept[0].finger != 1:
-                half_w = 0.011 if local_dt < 0.18 else 0.007
+                half_w = SINGLE_FINGER_TX_SLACK_FAST if local_dt < 0.18 else 0.007
                 tx_los[i] = max(tx_los[i], tx_ideals[i] - half_w)
                 tx_his[i] = min(tx_his[i], tx_ideals[i] + half_w)
             else:
