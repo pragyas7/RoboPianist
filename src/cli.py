@@ -181,6 +181,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_flow.add_argument("--hinged", action="store_true")
     p_flow.add_argument("--dual-arm", action="store_true")
     p_flow.add_argument("--holdout", default=None)
+    p_flow.add_argument("--val-holdout", default="auto", help="Validation pieces for checkpoint selection (auto|pid list|none|test).")
+    p_flow.add_argument("--val-count", type=int, default=4)
+    p_flow.add_argument("--val-seed", type=int, default=0)
+    p_flow.add_argument("--overwrite", action="store_true", help="Allow --out to replace an existing checkpoint.")
     p_flow.add_argument(
         "--fingering-free", "--v3", dest="fingering_free", action="store_true",
         help="Flow v3: score-only policy with no DP fingering input (train converts v2 dataset; eval never calls DPSolver).",
@@ -511,6 +515,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             flow_argv.append("--dual-arm")
         if args.holdout:
             flow_argv.extend(["--holdout", args.holdout])
+        flow_argv.extend(
+            ["--val-holdout", args.val_holdout, "--val-count", str(args.val_count), "--val-seed", str(args.val_seed)]
+        )
+        if args.overwrite:
+            flow_argv.append("--overwrite")
         if args.fingering_free:
             flow_argv.append("--fingering-free")
         if args.out:

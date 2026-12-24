@@ -1381,6 +1381,59 @@ def _select_holdout_pids(data, unique_pids: Sequence[int], holdout_arg: Optional
     return [unique_pids[-1]]
 
 
+# Pieces the `--eval-only` table reports as "In-Dist" (CONSERVATORY_SUITE[0], [1]). They are kept
+# in the training split so that label stays truthful, and are never drawn as validation pieces.
+IN_DIST_EVAL_SCORE_PATHS = tuple(e.score_path for e in CONSERVATORY_SUITE[:2])
+VAL_HOLDOUT_LEGACY = ("test", "legacy")
+
+
+def _select_val_pids(
+    data,
+    unique_pids: Sequence[int],
+    test_pids: Sequence[int],
+    val_arg: str,
+    count: int,
+    seed: int,
+) -> List[int]:
+    """Choose validation pieces used ONLY for best-checkpoint selection / early stopping.
+
+    Clean protocol (`val_arg="auto"`, the default): draw `count` piece_ids uniformly at random with
+    `np.random.default_rng(seed)` from the training pool, i.e. all pieces minus the zero-shot TEST
+    pieces and minus the two "In-Dist" eval pieces. The draw depends only on (dataset piece list,
+    test set, seed), never on any evaluation result. Validation pieces are then excluded from
+    training and from DAgger rollouts, and the test pieces are never seen by selection at all.
+
+    `val_arg` may also be an explicit comma-separated pid list, `"none"` (no validation: keep the
+    final EMA weights), or `"test"`/`"legacy"` to reproduce the old leaky protocol in which the
+    test pieces doubled as the validation set (only for reproducing historical numbers).
+    """
+    test_set = set(int(p) for p in test_pids)
+    key = (val_arg or "auto").strip().lower()
+    if key == "none":
+        return []
+    if key in VAL_HOLDOUT_LEGACY:
+        return sorted(test_set)
+    if key != "auto":
+        picked = [int(x) for x in val_arg.split(",") if x.strip()]
+        bad = sorted(set(picked) & test_set)
+        if bad:
+            raise SystemExit(f"--val-holdout pieces {bad} overlap the zero-shot test pieces {sorted(test_set)}.")
+        missing = sorted(set(picked) - set(int(p) for p in unique_pids))
+        if missing:
+            raise SystemExit(f"--val-holdout pieces {missing} are not in the dataset.")
+        return sorted(picked)
+    paths = [str(x) for x in data["score_paths"]] if "score_paths" in data else []
+    protected = {
+        p for p in unique_pids if 0 <= p < len(paths) and paths[p] in IN_DIST_EVAL_SCORE_PATHS
+    }
+    pool = [int(p) for p in unique_pids if int(p) not in test_set and int(p) not in protected]
+    k = max(0, min(int(count), len(pool) - 1))
+    if k == 0:
+        return []
+    rng = np.random.default_rng(int(seed))
+    return sorted(int(x) for x in rng.choice(pool, size=k, replace=False))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train OT-CFM Flow Matching generalist policy.")
     parser.add_argument("--dataset", default="outputs/kinematic_teacher_dataset.npz")
@@ -1405,6 +1458,23 @@ def main() -> None:
     parser.add_argument("--dagger-pieces", type=int, default=6, help="Training pieces rolled out per DAgger round.")
     parser.add_argument("--dagger-epochs", type=int, default=12, help="Fine-tuning epochs per DAgger round.")
     parser.add_argument("--holdout", default=None, help="Comma-separated held-out piece_ids for unseen zero-shot test.")
+    parser.add_argument(
+        "--val-holdout",
+        default="auto",
+        help=(
+            "Validation pieces for best-checkpoint selection (initial training + DAgger). 'auto' (default): "
+            "--val-count training-distribution pieces drawn with --val-seed, disjoint from the test pieces; "
+            "or a comma-separated pid list; 'none' (keep final EMA weights); 'test' = old leaky protocol "
+            "that selects checkpoints on the test pieces (reproduction only)."
+        ),
+    )
+    parser.add_argument("--val-count", type=int, default=4, help="Number of validation pieces for --val-holdout auto.")
+    parser.add_argument("--val-seed", type=int, default=0, help="RNG seed for --val-holdout auto.")
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Allow --out to replace an existing checkpoint (refused by default, e.g. outputs/flow_mirror_v2.pt).",
+    )
     parser.add_argument("--keep-proprio", action="store_true", help="Keep raw self-qpos/qvel in mirror obs (disabled by default to prevent causal confusion).")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--ensemble-k", type=float, default=1.2)
@@ -1507,15 +1577,37 @@ def main() -> None:
             args.out = "outputs/flow_mirror_transformer.pt"
         else:
             args.out = "outputs/flow_transformer.pt" if args.backend == "torch" else "outputs/flow_generalist.npz"
+    if os.path.exists(args.out) and not args.overwrite:
+        raise SystemExit(
+            f"Refusing to overwrite existing checkpoint {args.out!r} (pass --out <new path>, or --overwrite)."
+        )
 
     obs = data["obs"].astype(np.float32)
     act = data["action"].astype(np.float32)
     pid = data["piece_id"].astype(np.int32)
     unique_pids = sorted(int(x) for x in np.unique(pid))
+    # TEST pieces: excluded from training, validation/checkpoint selection and DAgger; only evaluated.
     held_out_pids = _select_holdout_pids(data, unique_pids, args.holdout)
-    train_pids = [p for p in unique_pids if p not in held_out_pids]
+    # VALIDATION pieces: excluded from training and DAgger; used only for best-checkpoint selection.
+    val_pids = _select_val_pids(data, unique_pids, held_out_pids, args.val_holdout, args.val_count, args.val_seed)
+    leaky_val = bool(held_out_pids) and set(val_pids) == set(held_out_pids)
+    train_pids = [p for p in unique_pids if p not in held_out_pids and p not in val_pids]
     train_mask = np.isin(pid, train_pids) if train_pids else np.ones(len(pid), dtype=bool)
-    val_mask = np.isin(pid, held_out_pids) if held_out_pids else np.zeros(len(pid), dtype=bool)
+    val_mask = np.isin(pid, val_pids) if val_pids else np.zeros(len(pid), dtype=bool)
+    test_mask = np.isin(pid, held_out_pids) if held_out_pids else np.zeros(len(pid), dtype=bool)
+    _pname = (lambda p: str(data["piece_names"][p])) if "piece_names" in data else (lambda p: str(p))
+    print(f"[Split] TEST (zero-shot, never used for training/selection): {[(p, _pname(p)) for p in held_out_pids]}")
+    print(
+        f"[Split] VAL (checkpoint selection only, {args.val_holdout!r} seed={args.val_seed}): "
+        f"{[(p, _pname(p)) for p in val_pids]}"
+    )
+    print(f"[Split] TRAIN: {len(train_pids)} pieces, {int(train_mask.sum())} frames", flush=True)
+    if leaky_val:
+        print(
+            "WARNING: --val-holdout test selects checkpoints on the zero-shot TEST pieces; "
+            "the resulting 'unseen' scores are NOT clean held-out numbers.",
+            flush=True,
+        )
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     t0 = time.perf_counter()
@@ -1587,6 +1679,9 @@ def main() -> None:
             "obs_version": obs_version,
             "sample_hz": sample_hz,
             "drop_proprio": drop_proprio,
+            "test_pids": [int(p) for p in held_out_pids],
+            "val_pids": [int(p) for p in val_pids],
+            "val_protocol": "test-leaky" if leaky_val else f"{args.val_holdout}:seed={args.val_seed}",
         }
         pol.save(args.out, meta=pol_meta)
 
@@ -1600,14 +1695,15 @@ def main() -> None:
         print(
             f"[OT-CFM Z2-Mirror Transformer | {pol.device} | {pol.num_parameters/1e6:.2f}M params | "
             f"H={args.chunk_size} @ {sample_hz:.0f}Hz] "
-            f"Trained on {len(obs_tr_c)} chunks ({len(train_pids)} songs, held-out {len(held_out_pids)}) "
+            f"Trained on {len(obs_tr_c)} chunks ({len(train_pids)} songs, val {len(val_pids)}, test {len(held_out_pids)}) "
             f"in {wall:.1f}s | CFM loss {stats['first_loss']:.4f} -> {stats['final_loss']:.4f} "
             f"(best_val={stats.get('best_val_loss', 0.0):.4f}) | "
-            f"train_mse={tr_mse:.5f} unseen_mse={va_mse:.5f} -> {args.out}",
+            f"train_mse={tr_mse:.5f} val_mse={va_mse:.5f} -> {args.out}",
             flush=True,
         )
 
-        # Online DAgger rounds on training pieces
+        # Online DAgger rounds on TRAINING pieces only (train_pids excludes val + test pieces);
+        # best-val selection inside train_cfm uses the validation pieces, never the test pieces.
         next_stream = int(stm.max()) + 10
         dag_obs_chunks = [obs_tr_c]
         dag_act_chunks = [act_tr_c]
@@ -1618,6 +1714,7 @@ def main() -> None:
             if len(train_pids) > args.dagger_pieces:
                 idxs = np.linspace(0, len(train_pids) - 1, args.dagger_pieces, dtype=int)
                 pick_pids = [train_pids[i] for i in idxs]
+            assert not (set(pick_pids) & (set(held_out_pids) | set(val_pids))), "DAgger must not roll out val/test pieces"
             new_frames = 0
             for dpid in pick_pids:
                 ent = _resolve_entry_for_pid(data, dpid)
@@ -1765,7 +1862,7 @@ def main() -> None:
             f"[OT-CFM Transformer | {pol.device} | {pol.num_parameters/1e6:.2f}M params | H={args.chunk_size}] "
             f"Trained on {int(train_mask.sum())} transitions ({len(train_pids)} songs) "
             f"in {wall:.1f}s | CFM loss {stats['first_loss']:.4f} -> {stats['final_loss']:.4f} | "
-            f"train_act_mse={tr_mse:.4f} unseen_act_mse={va_mse:.4f} -> {args.out}"
+            f"train_act_mse={tr_mse:.4f} val_act_mse={va_mse:.4f} -> {args.out}"
         )
     else:
         pol = ConditionalFlowMatchingPolicy(
@@ -1785,7 +1882,7 @@ def main() -> None:
         print(
             f"[OT-CFM NumPy] Trained on {int(train_mask.sum())} transitions ({len(train_pids)} songs) "
             f"in {wall:.1f}s | CFM loss {stats['first_loss']:.4f} -> {stats['final_loss']:.4f} | "
-            f"train_act_mse={tr_mse:.4f} unseen_act_mse={va_mse:.4f} -> {args.out}"
+            f"train_act_mse={tr_mse:.4f} val_act_mse={va_mse:.4f} -> {args.out}"
         )
 
     in_entry = _resolve_entry_for_pid(data, train_pids[0] if train_pids else unique_pids[0])
