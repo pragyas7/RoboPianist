@@ -130,20 +130,33 @@ def extract_transition_features(
 if HAS_TORCH:
 
     class _TransitionEnergyMLP(nn.Module):
-        def __init__(self, in_dim: int = FEAT_DIM, hidden1: int = 96, hidden2: int = 64) -> None:
+        def __init__(
+            self,
+            in_dim: int = FEAT_DIM,
+            hidden1: int = 96,
+            hidden2: int = 64,
+            dropout: float = 0.25,
+            energy_scale: float = 1.5,
+        ) -> None:
             super().__init__()
             self.fc1 = nn.Linear(in_dim, hidden1)
             self.ln1 = nn.LayerNorm(hidden1)
+            self.drop1 = nn.Dropout(dropout)
             self.fc2 = nn.Linear(hidden1, hidden2)
             self.ln2 = nn.LayerNorm(hidden2)
+            self.drop2 = nn.Dropout(dropout)
             self.fc3 = nn.Linear(hidden2, 1)
+            self.energy_scale = float(energy_scale)
             nn.init.zeros_(self.fc3.weight)
             nn.init.zeros_(self.fc3.bias)
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
-            h = F.silu(self.ln1(self.fc1(x)))
-            h = F.silu(self.ln2(self.fc2(h)))
-            return self.fc3(h).squeeze(-1)
+            h = self.drop1(F.silu(self.ln1(self.fc1(x))))
+            h = self.drop2(F.silu(self.ln2(self.fc2(h))))
+            out = self.fc3(h).squeeze(-1)
+            if self.energy_scale > 0.0:
+                out = self.energy_scale * torch.tanh(out / self.energy_scale)
+            return out
 
 
 class NeuralTransitionScorer:
@@ -159,18 +172,28 @@ class NeuralTransitionScorer:
         in_dim: int = FEAT_DIM,
         hidden1: int = 96,
         hidden2: int = 64,
+        dropout: float = 0.25,
+        energy_scale: float = 1.5,
         seed: int = 7,
     ) -> None:
         self.in_dim = int(in_dim)
         self.hidden1 = int(hidden1)
         self.hidden2 = int(hidden2)
+        self.dropout = float(dropout)
+        self.energy_scale = float(energy_scale)
         self.feat_mean = np.zeros(self.in_dim, dtype=np.float32)
         self.feat_std = np.ones(self.in_dim, dtype=np.float32)
         self._np_weights: Dict[str, np.ndarray] = {}
         self.net = None
         if HAS_TORCH:
             torch.manual_seed(seed)
-            self.net = _TransitionEnergyMLP(self.in_dim, self.hidden1, self.hidden2)
+            self.net = _TransitionEnergyMLP(
+                self.in_dim,
+                self.hidden1,
+                self.hidden2,
+                dropout=self.dropout,
+                energy_scale=self.energy_scale,
+            )
             self._sync_np_weights()
 
     @property
@@ -203,6 +226,8 @@ class NeuralTransitionScorer:
         h2 = h2 / (1.0 + np.exp(-np.clip(h2, -20.0, 20.0)))  # SiLU
 
         out = (h2 @ w["fc3.weight"].T + w["fc3.bias"]).squeeze(-1)
+        if self.energy_scale > 0.0:
+            out = self.energy_scale * np.tanh(out / self.energy_scale)
         return out.astype(np.float32)
 
     def score_layer(
@@ -231,9 +256,11 @@ class NeuralTransitionScorer:
         sequences: Sequence[Tuple[str, List[Dict[str, Any]]]],
         epochs: int = 35,
         lr: float = 2e-3,
-        weight_decay: float = 1e-3,
+        weight_decay: float = 3e-2,
         bio_prior_weight: float = 0.25,
-        margin: float = 0.35,
+        margin: float = 0.25,
+        val_frac: float = 0.15,
+        val_split: str = "chrono",
         seed: int = 7,
     ) -> Dict[str, float]:
         """Train transition energy MLP via margin-augmented structured candidate cross-entropy.
@@ -254,9 +281,10 @@ class NeuralTransitionScorer:
 
         # Build candidate-set training examples: each item = (cand_feats (C, D), bio_costs (C,), hamming (C,), gt_idx)
         examples: List[Tuple[np.ndarray, np.ndarray, np.ndarray, int]] = []
+        example_seq: List[int] = []
         all_feats: List[np.ndarray] = []
 
-        for hand, ref_events in sequences:
+        for seq_i, (hand, ref_events) in enumerate(sequences):
             bio = bio_map[hand]
             prev_state = FingerState(tuple(), tuple())
             prev_t = float(ref_events[0].get("onset_sec", 0.0)) if ref_events else 0.0
@@ -333,6 +361,7 @@ class NeuralTransitionScorer:
                     dtype=np.float32,
                 )
                 examples.append((cf, bc, ham, gt_idx))
+                example_seq.append(seq_i)
                 all_feats.append(cf)
                 prev_state = gt_state
 
@@ -354,15 +383,59 @@ class NeuralTransitionScorer:
             for cf, bc, ham, gt_i in examples
         ]
 
+        # Internal validation split for early-stopping checkpoint selection (prevents small-N overfitting).
+        # "chrono" (default): hold out the chronological tail `val_frac` of every sequence with enough
+        # examples. Adjacent transitions within a piece are strongly correlated, so a random
+        # transition-level split leaks near-duplicates into validation and under-reports overfitting;
+        # the per-sequence tail mirrors the downstream train-prefix / unseen-suffix evaluation.
+        n_tot = len(t_examples)
+        val_list: List[int] = []
+        if val_frac > 0.0 and n_tot >= 40:
+            if val_split == "random":
+                all_perm = rng.permutation(n_tot)
+                val_list = sorted(int(i) for i in all_perm[: int(round(n_tot * val_frac))])
+            else:
+                by_seq: Dict[int, List[int]] = {}
+                for ei, si in enumerate(example_seq):
+                    by_seq.setdefault(si, []).append(ei)
+                for idxs in by_seq.values():
+                    if len(idxs) >= 10:
+                        n_v = max(1, int(round(len(idxs) * val_frac)))
+                        val_list.extend(idxs[-n_v:])
+        val_set = set(val_list)
+        val_indices = np.array(sorted(val_set), dtype=np.int64)
+        trn_indices = np.array([i for i in range(n_tot) if i not in val_set], dtype=np.int64)
+        n_val = int(len(val_indices))
+
+        def _val_loss() -> float:
+            self.net.eval()
+            with torch.no_grad():
+                v = 0.0
+                for vi in val_indices:
+                    cf_v, bc_v, _, gt_v = t_examples[int(vi)]
+                    te = self.net(cf_v) + bio_prior_weight * bc_v
+                    tgt = torch.tensor(gt_v, dtype=torch.long)
+                    v += float(F.cross_entropy((-te).unsqueeze(0), tgt.unsqueeze(0)).item())
+            return v / float(max(1, n_val))
+
         opt = torch.optim.AdamW(self.net.parameters(), lr=lr, weight_decay=weight_decay)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs))
-        self.net.train()
 
         last_loss = 0.0
         last_acc = 0.0
+        best_val_loss = float("inf")
+        best_epoch = -1
+        best_state: Optional[Dict[str, torch.Tensor]] = None
+        if n_val > 0:
+            # Epoch 0 = zero-initialized output head = pure biomechanical prior. If no trained epoch
+            # beats it on validation, the scorer falls back to (near-)zero energies.
+            best_val_loss = _val_loss()
+            best_epoch = 0
+            best_state = {k: v.detach().cpu().clone() for k, v in self.net.state_dict().items()}
         batch_groups = 32
-        for _ in range(epochs):
-            perm = rng.permutation(len(t_examples))
+        for epoch in range(1, epochs + 1):
+            self.net.train()
+            perm = rng.permutation(trn_indices)
             loss_sum = 0.0
             correct = 0
             for s in range(0, len(perm), batch_groups):
@@ -373,8 +446,6 @@ class NeuralTransitionScorer:
                     cf_t, bc_t, ham_t, gt_i = t_examples[int(idx)]
                     e_neural = self.net(cf_t)
                     total_e = e_neural + bio_prior_weight * bc_t
-                    # Margin-augmented logits: penalize wrong candidates less during training
-                    # (making wrong candidates score higher -> forces larger margin below gt!)
                     logits = -(total_e - margin * ham_t)
                     target = torch.tensor(gt_i, dtype=torch.long)
                     b_loss = b_loss + F.cross_entropy(logits.unsqueeze(0), target.unsqueeze(0))
@@ -382,18 +453,30 @@ class NeuralTransitionScorer:
                         correct += 1
                 b_loss = b_loss / float(len(b_idx))
                 b_loss.backward()
-                torch.nn.utils.clip_grad_norm_(self.net.parameters(), 5.0)
+                torch.nn.utils.clip_grad_norm_(self.net.parameters(), 3.0)
                 opt.step()
                 loss_sum += float(b_loss.item()) * len(b_idx)
             sched.step()
-            last_loss = loss_sum / len(t_examples)
-            last_acc = 100.0 * correct / len(t_examples)
+            last_loss = loss_sum / max(1, len(trn_indices))
+            last_acc = 100.0 * correct / max(1, len(trn_indices))
 
+            if n_val > 0:
+                v_loss = _val_loss()
+                if v_loss < best_val_loss:
+                    best_val_loss = v_loss
+                    best_epoch = epoch
+                    best_state = {k: v.detach().cpu().clone() for k, v in self.net.state_dict().items()}
+
+        if best_state is not None:
+            self.net.load_state_dict(best_state)
         self.net.eval()
         self._sync_np_weights()
         return {
             "num_examples": len(t_examples),
             "loss": round(last_loss, 4),
+            "num_val": n_val,
+            "val_loss": round(best_val_loss, 4) if n_val > 0 else round(last_loss, 4),
+            "best_epoch": best_epoch if n_val > 0 else epochs,
             "train_top1": round(last_acc, 2),
         }
 
@@ -405,6 +488,7 @@ class NeuralTransitionScorer:
             "in_dim": self.in_dim,
             "hidden1": self.hidden1,
             "hidden2": self.hidden2,
+            "energy_scale": self.energy_scale,
             "feat_mean": self.feat_mean,
             "feat_std": self.feat_std,
             "np_weights": self._np_weights,
@@ -415,6 +499,7 @@ class NeuralTransitionScorer:
             np.savez(
                 path,
                 meta=np.array([self.in_dim, self.hidden1, self.hidden2], dtype=np.int32),
+                energy_scale=np.array([self.energy_scale], dtype=np.float32),
                 feat_mean=self.feat_mean,
                 feat_std=self.feat_std,
                 **self._np_weights,
@@ -430,6 +515,7 @@ class NeuralTransitionScorer:
                 in_dim=int(payload["in_dim"]),
                 hidden1=int(payload["hidden1"]),
                 hidden2=int(payload["hidden2"]),
+                energy_scale=float(payload.get("energy_scale", 0.0)),
             )
             obj.feat_mean = np.asarray(payload["feat_mean"], dtype=np.float32)
             obj.feat_std = np.asarray(payload["feat_std"], dtype=np.float32)
@@ -441,12 +527,13 @@ class NeuralTransitionScorer:
 
         data = np.load(path)
         meta = data["meta"]
-        obj = cls(in_dim=int(meta[0]), hidden1=int(meta[1]), hidden2=int(meta[2]))
+        e_scale = float(data["energy_scale"][0]) if "energy_scale" in data.files else 0.0
+        obj = cls(in_dim=int(meta[0]), hidden1=int(meta[1]), hidden2=int(meta[2]), energy_scale=e_scale)
         obj.feat_mean = data["feat_mean"].astype(np.float32)
         obj.feat_std = data["feat_std"].astype(np.float32)
         obj._np_weights = {
             k: data[k].astype(np.float32)
             for k in data.files
-            if k not in ("meta", "feat_mean", "feat_std")
+            if k not in ("meta", "energy_scale", "feat_mean", "feat_std")
         }
         return obj

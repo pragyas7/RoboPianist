@@ -79,12 +79,44 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=45)
     parser.add_argument("--lr", type=float, default=2e-3)
     parser.add_argument("--weight", type=float, default=0.85, help="Neural transition blending weight inside DPSolver.")
+    # Regularization defaults selected ONLY on an inner chronological 70/30 split of the MusicXML
+    # training prefixes (never on the held-out 30% suffix); see NeuralTransitionScorer.fit_sequences.
+    parser.add_argument("--dropout", type=float, default=0.25)
+    parser.add_argument("--energy-scale", type=float, default=1.5, help="tanh clamp on neural energies (0 = off).")
+    parser.add_argument("--weight-decay", type=float, default=3e-2)
+    parser.add_argument("--bio-prior-weight", type=float, default=0.25)
+    parser.add_argument("--val-frac", type=float, default=0.15, help="Per-sequence chronological early-stopping tail.")
     parser.add_argument("--out", default="outputs/neural_fingering.pt")
     parser.add_argument("--json-out", default="outputs/fingering_bench.json")
     args = parser.parse_args()
 
+    def _new_scorer(seed: int) -> NeuralTransitionScorer:
+        return NeuralTransitionScorer(dropout=args.dropout, energy_scale=args.energy_scale, seed=seed)
+
+    def _fit(sc: NeuralTransitionScorer, seqs, seed: int) -> Dict[str, Any]:
+        return sc.fit_sequences(
+            seqs,
+            epochs=args.epochs,
+            lr=args.lr,
+            weight_decay=args.weight_decay,
+            bio_prior_weight=args.bio_prior_weight,
+            val_frac=args.val_frac,
+            seed=seed,
+        )
+
     t0 = time.perf_counter()
-    report: Dict[str, Any] = {"neural_weight": args.weight}
+    report: Dict[str, Any] = {
+        "neural_weight": args.weight,
+        "hparams": {
+            "epochs": args.epochs,
+            "lr": args.lr,
+            "dropout": args.dropout,
+            "energy_scale": args.energy_scale,
+            "weight_decay": args.weight_decay,
+            "bio_prior_weight": args.bio_prior_weight,
+            "val_frac": args.val_frac,
+        },
+    }
 
     # ------------------------------------------------------------------
     # 1. 5-Fold Passage-Disjoint Cross-Validation on 20-Passage Suite
@@ -99,8 +131,8 @@ def main() -> None:
         val_p = [p for i, p in enumerate(passages) if i % n_folds == fold]
         trn_p = [p for i, p in enumerate(passages) if i % n_folds != fold]
         trn_seqs = [_passage_to_events(p) for p in trn_p]
-        sc_fold = NeuralTransitionScorer(seed=7 + fold)
-        sc_fold.fit_sequences(trn_seqs, epochs=args.epochs, lr=args.lr, seed=7 + fold)
+        sc_fold = _new_scorer(seed=7 + fold)
+        _fit(sc_fold, trn_seqs, seed=7 + fold)
         for p in val_p:
             hand, ref_evs = _passage_to_events(p)
             r_sym = evaluate_events(p.name, hand, ref_evs)
@@ -159,13 +191,8 @@ def main() -> None:
 
     if mxl_test_items:
         # Train Z2 scorer on conservatory suite + first 70% of annotated MusicXML scores
-        sc_mxl = NeuralTransitionScorer(seed=17)
-        fit_st = sc_mxl.fit_sequences(
-            [_passage_to_events(p) for p in passages] + mxl_train_seqs,
-            epochs=args.epochs,
-            lr=args.lr,
-            seed=17,
-        )
+        sc_mxl = _new_scorer(seed=17)
+        fit_st = _fit(sc_mxl, [_passage_to_events(p) for p in passages] + mxl_train_seqs, seed=17)
         mxl_sym_ex = mxl_sym_tot = mxl_ns_ex = mxl_ns_tot = 0
         mxl_rows: List[Dict[str, Any]] = []
         print("\n=== Real Published Human-Pianist MusicXML <fingering> Held-Out 30% Benchmark ===")
@@ -234,8 +261,8 @@ def main() -> None:
                 if lh_e:
                     pig_train_seqs.append(("left", lh_e))
 
-        sc_pig = NeuralTransitionScorer(seed=23)
-        pig_fit = sc_pig.fit_sequences(pig_train_seqs, epochs=args.epochs, lr=args.lr, seed=23)
+        sc_pig = _new_scorer(seed=23)
+        pig_fit = _fit(sc_pig, pig_train_seqs, seed=23)
 
         # Evaluate both Symbolic DP and Neuro-Symbolic DP on the held-out 20% PIG pieces
         import tempfile
@@ -274,8 +301,8 @@ def main() -> None:
     # 4. Fit & Save Final Deployable Checkpoint on Full Available Corpus
     # ------------------------------------------------------------------
     full_seqs = [_passage_to_events(p) for p in passages] + mxl_all_seqs + pig_train_seqs
-    final_scorer = NeuralTransitionScorer(seed=42)
-    final_stats = final_scorer.fit_sequences(full_seqs, epochs=args.epochs, lr=args.lr, seed=42)
+    final_scorer = _new_scorer(seed=42)
+    final_stats = _fit(final_scorer, full_seqs, seed=42)
     final_scorer.save(args.out)
     wall = time.perf_counter() - t0
     print(
