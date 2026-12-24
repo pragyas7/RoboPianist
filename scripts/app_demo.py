@@ -40,11 +40,11 @@ from scripts.render_video import render_plan_video
 
 BUILTIN_EXAMPLES: List[Tuple[str, str]] = [
     ("Bach Minuet in G (BWV Anh. 114)", "data/raw/bach-minuet-in-g-major-bwv-anh-114.mxl"),
-    ("RoboPianist Official: Twinkle (Rousseau)", "data/raw/robopianist_twinkle.mid"),
-    ("RoboPianist Official: Nocturne Op. 9/2", "data/raw/robopianist_nocturne_op9_2.mid"),
-    ("Bach WTC I Prelude No. 1 (BWV 846)", "data/raw/prelude-in-c-major-bwv-846-johann-sebastian-bach.mxl"),
-    ("Mozart Sonata in C (K. 545, mvt 1)", "data/raw/sonata-in-c-major-k-545-mozart-1st-movement.mxl"),
-    ("Beethoven Fur Elise (WoO 59)", "data/raw/beethoven-fur-elise.mxl"),
+    ("RoboPianist Official: Twinkle (Rousseau)", "data/raw/repertoire/robopianist_twinkle_rousseau.mid"),
+    ("RoboPianist Official: Nocturne Op. 9/2", "data/raw/repertoire/robopianist_nocturne_rousseau.mid"),
+    ("Bach WTC I Prelude No. 1 (BWV 846)", "data/raw/repertoire/bach_wtc_prelude1_bwv846.mxl"),
+    ("Mozart Sonata in C (K. 545, mvt 1)", "data/raw/repertoire/mozart_sonata_k545_mvt1.mxl"),
+    ("Beethoven Fur Elise (WoO 59)", "data/raw/repertoire/beethoven_fur_elise.mxl"),
     ("Chopin Revolutionary Etude (Op. 10/12)", "data/raw/chopin-etude-op10-no12-in-c-minor-revolutionary.mxl"),
 ]
 

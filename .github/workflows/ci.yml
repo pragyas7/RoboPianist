@@ -27,6 +27,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Fetch Shadow Hand meshes (sparse checkout from mujoco_menagerie)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/google-deepmind/mujoco_menagerie.git third_party/mujoco_menagerie
+          git -C third_party/mujoco_menagerie sparse-checkout set shadow_hand
+
       - name: Install headless OpenGL / OSMesa and FFmpeg libraries
         run: |
           sudo apt-get update

@@ -63,13 +63,13 @@ def _draw_hud(
     for idx, m in enumerate(white_midis):
         x = kb_x0 + idx * wk_w
         wk_x[m] = x
-        key_spans[m] = (x + 1, x + wk_w - 2)
+        key_spans[m] = (x + 0.5, max(x + 1.5, x + wk_w - 1.5))
         alpha, is_lh = pressed_states.get(m, (0.0, False))
         if alpha > 0.15:
             col = (55, 200, 255, 255) if is_lh else (255, 200, 55, 255)
         else:
             col = (232, 236, 242, 255)
-        draw.rectangle([x, kb_y0, x + wk_w - 1, kb_y1], fill=col, outline=(30, 36, 48, 255))
+        draw.rectangle([x, kb_y0, max(x + 1.0, x + wk_w - 1.0), kb_y1], fill=col, outline=(30, 36, 48, 255))
 
     bk_h = int((kb_y1 - kb_y0) * 0.62)
     for m in range(21, 109):
@@ -79,7 +79,7 @@ def _draw_hud(
         if left_w is None:
             continue
         bx0 = left_w + wk_w * 0.64
-        bx1 = bx0 + wk_w * 0.72
+        bx1 = max(bx0 + 1.0, bx0 + wk_w * 0.72)
         key_spans[m] = (bx0, bx1)
         alpha, is_lh = pressed_states.get(m, (0.0, False))
         if alpha > 0.15:
@@ -183,6 +183,21 @@ def render_plan_video(
     compute_metrics: bool = False,
 ) -> Dict[str, object]:
     events, explicit_pedal = _load_or_plan_events(plan_path, window=window)
+    if events:
+        first_on = min(float(e.get("onset_sec", e.get("onset", 0.0))) for e in events)
+        if first_on > 0.60:
+            shift = first_on - 0.35
+            for e in events:
+                if "onset_sec" in e:
+                    e["onset_sec"] = float(e["onset_sec"]) - shift
+                if "onset" in e:
+                    e["onset"] = float(e["onset"]) - shift
+            if explicit_pedal:
+                explicit_pedal = [
+                    (max(0.0, a - shift), max(0.0, b - shift))
+                    for a, b in explicit_pedal
+                    if b >= shift
+                ]
     if max_seconds is not None:
         events = [e for e in events if float(e.get("onset_sec", e.get("onset", 0.0))) <= max_seconds]
 

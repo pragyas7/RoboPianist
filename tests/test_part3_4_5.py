@@ -469,15 +469,15 @@ def test_pig_metrics_neuro_symbolic_and_demo():
 
     # 5. Interactive Web Demo helper + HTML rendering + short end-to-end render smoke test
     ex = available_examples()
-    assert len(ex) >= 1
+    assert len(ex) >= 7, f"Expected all 7 built-in demo scores, got {len(ex)}"
     page = _render_html_page(ex)
     assert "RoboPianist" in page and "/api/run_upload" in page
     with tempfile.TemporaryDirectory() as td:
-        twinkle = "data/raw/robopianist_twinkle.mid"
-        if os.path.exists(twinkle):
-            demo_out = run_concert_demo(twinkle, hands="both", dual_arm=False, max_seconds=2.5, fps=12, width=320, height=180, out_dir=td)
-            assert os.path.isfile(demo_out["video"]) and os.path.isfile(demo_out["wav"])
-            assert demo_out["metrics"]["planned"] >= 2 and demo_out["metrics"]["matched"] >= 2
+        twinkle = "data/raw/repertoire/robopianist_twinkle_rousseau.mid"
+        assert os.path.exists(twinkle)
+        demo_out = run_concert_demo(twinkle, hands="both", dual_arm=False, max_seconds=2.5, fps=12, width=320, height=180, out_dir=td)
+        assert os.path.isfile(demo_out["video"]) and os.path.isfile(demo_out["wav"])
+        assert demo_out["metrics"]["planned"] >= 2 and demo_out["metrics"]["matched"] >= 2
 
 
 if __name__ == "__main__":

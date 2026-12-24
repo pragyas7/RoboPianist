@@ -33,6 +33,10 @@ Bimanual Shadow Hands (left + right) on independent 6-DOF gantries and a true 62
 Install editable (`pyproject.toml`) to get the `robopianist` CLI without needing `PYTHONPATH=.`:
 
 ```bash
+# Fetch Shadow Hand meshes (4.6 MB sparse checkout from google-deepmind/mujoco_menagerie):
+git clone --depth 1 --filter=blob:none --sparse https://github.com/google-deepmind/mujoco_menagerie.git third_party/mujoco_menagerie
+git -C third_party/mujoco_menagerie sparse-checkout set shadow_hand
+
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[torch]"          # add .[demo] for optional Gradio UI (built-in HTTP UI needs no extras)
 robopianist --help
