@@ -185,6 +185,7 @@ class DualArmWholeBodyController:
         kp_pos: float = 45.0,
         kp_rot: float = 35.0,
         track_orientation: bool = False,
+        w_ori: float = 0.45,
         min_sep_x: float = 0.078,
         min_elbow_sep_x: float = 0.10,
         max_qdot: float = 8.0,
@@ -206,11 +207,10 @@ class DualArmWholeBodyController:
 
         if track_orientation:
             R_r, R_l = self._ee_rot()
-            w_ori = 0.45
-            J_rr = self._jacr_r[:, self.dof_adrs] * w_ori
-            J_rl = self._jacr_l[:, self.dof_adrs] * w_ori
-            v_rr = kp_rot * _rot_err_to_identity(R_r) * w_ori
-            v_rl = kp_rot * _rot_err_to_identity(R_l) * w_ori
+            J_rr = self._jacr_r[:, self.dof_adrs] * float(w_ori)
+            J_rl = self._jacr_l[:, self.dof_adrs] * float(w_ori)
+            v_rr = kp_rot * _rot_err_to_identity(R_r) * float(w_ori)
+            v_rl = kp_rot * _rot_err_to_identity(R_l) * float(w_ori)
             J = np.vstack([J_pr, J_rr, J_pl, J_rl])   # (12, 14)
             v_des = np.concatenate([v_pr, v_rr, v_pl, v_rl])
         else:
@@ -560,8 +560,24 @@ class DualArmConcertPlayer:
         viewer: bool = False,
         realtime: bool = False,
         max_qdot: float = 28.0,
+        hw_w_ori: float = 0.45,
+        hw_ref_window: float = 0.14,
+        hw_cmd_lead_s: float = 0.012,
+        hw_leap_lift_m: float = 0.025,
+        hw_leap_gain: float = 0.5,
+        hw_leap_dx_m: float = 0.015,
     ) -> DualArmConcertResult:
-        """Play events end-to-end on the true 62-DOF dual-arm + Shadow Hand MuJoCo scene."""
+        """Play events end-to-end on the true 62-DOF dual-arm + Shadow Hand MuJoCo scene.
+
+        When `max_qdot <= 6.0` (KUKA iiwa-class hardware limits), the arm joints track a
+        velocity-bounded reference integrator: `hw_ref_window` (rad) bounds how far the
+        reference may run ahead of the measured joints (anti-windup), `hw_cmd_lead_s` adds a
+        velocity feedforward lead to the PD setpoint, and `hw_w_ori` is the palm-orientation
+        task weight. Lookahead leap smoothing raises each wrist target by
+        `min(hw_leap_lift_m, hw_leap_gain * (|dx| - hw_leap_dx_m))` while its remaining lateral
+        travel `|dx|` exceeds `hw_leap_dx_m`, so speed-limited arms arc over the keys during
+        leaps instead of dragging fingertips across them, and land at press height.
+        """
         use_rh = hands in ("right", "both")
         use_lh = hands in ("left", "both") and self.ref_player.lh is not None
         rh_notes = schedule_notes(events, staff=1) if use_rh else []
@@ -657,6 +673,8 @@ class DualArmConcertPlayer:
 
         prev_rh_w = rh_w0.copy()
         prev_lh_w = lh_w0.copy()
+        q_arm_ref = q_arm_cmd.copy()
+        hw_limited = float(max_qdot) <= 6.0
 
         def _planned_vel_and_finger(midi: int) -> Tuple[int, bool]:
             for arm in active_arms:
@@ -696,6 +714,12 @@ class DualArmConcertPlayer:
                     if self.ref_player.lh is not None
                     else prev_lh_w
                 )
+                if hw_limited and hw_leap_lift_m > 0.0:
+                    rh_ee, lh_ee = self.arm_ctrl._ee_pos()
+                    for w_des, ee in ((rh_w_des, rh_ee), (lh_w_des, lh_ee)):
+                        lat = abs(float(w_des[0]) - float(ee[0]))
+                        if lat > hw_leap_dx_m:
+                            w_des[2] += min(hw_leap_lift_m, hw_leap_gain * (lat - hw_leap_dx_m))
                 vr_ff = np.clip((rh_w_des - prev_rh_w) / dt, -12.0, 12.0)
                 vl_ff = np.clip((lh_w_des - prev_lh_w) / dt, -12.0, 12.0)
                 prev_rh_w = rh_w_des.copy()
@@ -709,6 +733,7 @@ class DualArmConcertPlayer:
                     kp_pos=180.0,
                     kp_rot=105.0,
                     track_orientation=True,
+                    w_ori=float(hw_w_ori) if hw_limited else 0.45,
                     min_sep_x=0.060,
                     min_elbow_sep_x=0.10,
                     max_qdot=float(max_qdot),
@@ -718,7 +743,21 @@ class DualArmConcertPlayer:
                 if self.arm_ctrl.last_qp_active:
                     qp_active_steps += 1
                 q_cur_arm = np.array([float(self.data.qpos[qa]) for qa in self.arm_ctrl.q_adrs])
-                q_arm_cmd = np.clip(q_cur_arm + qd_arm * (dt * 2.5), self.arm_ctrl.q_min, self.arm_ctrl.q_max)
+                if hw_limited:
+                    # Velocity-bounded reference integrator with anti-windup so KUKA-spec arms
+                    # achieve their full physical 3.1 rad/s speed without PD servo lag
+                    q_arm_ref = np.clip(
+                        q_arm_ref + qd_arm * dt,
+                        np.maximum(self.arm_ctrl.q_min, q_cur_arm - float(hw_ref_window)),
+                        np.minimum(self.arm_ctrl.q_max, q_cur_arm + float(hw_ref_window)),
+                    )
+                    q_arm_cmd = np.clip(
+                        q_arm_ref + qd_arm * float(hw_cmd_lead_s),
+                        self.arm_ctrl.q_min,
+                        self.arm_ctrl.q_max,
+                    )
+                else:
+                    q_arm_cmd = np.clip(q_cur_arm + qd_arm * (dt * 2.5), self.arm_ctrl.q_min, self.arm_ctrl.q_max)
                 for idx, aid in enumerate(self.arm_ctrl.act_ids):
                     self.data.ctrl[aid] = q_arm_cmd[idx]
 
