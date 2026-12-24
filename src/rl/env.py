@@ -103,6 +103,8 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         finger_stiffness_gain: float = 1.35,
         scene_path: Optional[str] = None,
         randomize_physics: bool = False,
+        hold_reward: float = 0.5,
+        unintended_hold_penalty: float = 0.5,
     ) -> None:
         if events is None and plan_path is not None:
             events = load_events(plan_path)
@@ -116,6 +118,11 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         self.finger_residual_rad = float(finger_residual_rad)
         self.finger_stiffness_gain = float(finger_stiffness_gain)
         self.randomize_physics = bool(randomize_physics)
+        # Dense frame-hold shaping: reward per fully-held 20 Hz frame-equivalent (50ms) of an
+        # intended key inside [onset, release], and the mirrored penalty for keys held outside
+        # any intended window (frame-F1 false positives).
+        self.hold_reward = float(hold_reward)
+        self.unintended_hold_penalty = float(unintended_hold_penalty)
         self.player = HandPlayer(model_path=scene_path)
         self._base_key_stiff = {
             midi: float(self.player.model.jnt_stiffness[
@@ -227,6 +234,12 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         self._intended_notes = sorted(rh_notes + lh_notes, key=lambda n: (n.onset, n.pitch))
         self._intended_pitches = {n.pitch for n in self._intended_notes}
         self._pedal_schedule = plan_sustain_pedal_schedule(self.events, self._intended_notes, self._duration)
+        self._pitch_windows: Dict[int, List[Tuple[float, float]]] = {}
+        for n in self._intended_notes:
+            self._pitch_windows.setdefault(n.pitch, []).append((n.onset - 0.06, n.release + 0.06))
+        self._hold_credit = 0.0
+        self._target_hold_s = sum(max(0.0, n.release - n.onset) for n in self._intended_notes)
+        self._unintended_hold_s = 0.0
         self._matched_note_idxs = set()
         self._held_down = set()
         self._strikes_1khz = []
@@ -359,6 +372,11 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         step_timing_bonus = 0.0
         step_strays = 0
         step_collisions = 0
+        step_hold = 0.0
+        step_unintended_hold = 0.0
+        frame_dt = 0.05
+        t_end = self._t + self._substeps * self._dt
+        step_notes = [n for n in self._intended_notes if n.onset < t_end and n.release > self._t]
         tac_peak = np.zeros(10, dtype=np.float32)
         lag_acc = np.zeros(10, dtype=np.float32)
         cerr_acc = np.zeros(4, dtype=np.float32)
@@ -425,9 +443,23 @@ class BimanualPianoResidualEnv(_BASE_ENV):
             cerr_acc += self._compute_contact_err()
             n_sub += 1
 
+            for note in step_notes:
+                if note.onset <= self._t < note.release:
+                    qadr = self.player._key_q.get(note.pitch)
+                    if qadr is None:
+                        continue
+                    frac = float(self.player.data.qpos[qadr]) * self.player._key_scale.get(note.pitch, 1.0) / KEY_DOWN
+                    # Full credit for a bottomed-out key, small partial-depth shaping otherwise
+                    credit = 1.0 if frac >= 1.0 else 0.25 * float(np.clip(frac, 0.0, 1.0))
+                    step_hold += credit * self._dt / frame_dt
+                    self._hold_credit += credit * self._dt
+
             for midi, qadr in self.player._key_q.items():
                 depth = float(self.player.data.qpos[qadr]) * self.player._key_scale.get(midi, 1.0)
                 if depth >= KEY_DOWN:
+                    if not any(a <= self._t <= b for a, b in self._pitch_windows.get(midi, ())):
+                        step_unintended_hold += self._dt / frame_dt
+                        self._unintended_hold_s += self._dt
                     if midi not in self._held_down:
                         self._held_down.add(midi)
                         self._total_strikes += 1
@@ -461,7 +493,13 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         self._step_contact_err = (cerr_acc / denom).astype(np.float32)
         action_pen = 0.0025 * float(np.sum(act * act))
         reward = float(
-            step_hits * 1.0 + step_timing_bonus - step_strays * 2.0 - step_collisions * 5.0 - action_pen
+            step_hits * 1.0
+            + step_timing_bonus
+            + self.hold_reward * step_hold
+            - self.unintended_hold_penalty * step_unintended_hold
+            - step_strays * 2.0
+            - step_collisions * 5.0
+            - action_pen
         )
         terminated = bool(self._t >= self._duration)
         truncated = False
@@ -514,6 +552,8 @@ class BimanualPianoResidualEnv(_BASE_ENV):
             "strikes": self._total_strikes,
             "strays": self._total_strays,
             "hand_collisions": self._total_collisions,
+            "hold_frac": round(self._hold_credit / max(1e-6, self._target_hold_s), 4),
+            "unintended_hold_s": round(self._unintended_hold_s, 4),
             "tactile": self._step_tactile_peak.copy(),
             "finger_lag": self._step_finger_lag.copy(),
             "contact_err": self._step_contact_err.copy(),

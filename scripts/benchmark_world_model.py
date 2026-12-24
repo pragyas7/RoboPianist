@@ -142,7 +142,10 @@ def run_eval_with_f1(
 ) -> Dict[str, float]:
     obs, info = env.reset(seed=seed)
     total_r = 0.0
-    key_frames = []
+    # Frame i must be the key state at t = i / control_hz, so the reset observation is frame 0
+    # and each post-step observation is the next frame (appending only post-step observations
+    # labels every frame 50ms early and credits late strikes as on-time).
+    key_frames = [obs[22:110] >= 1.0]
     terminated = False
     while not terminated:
         action = act_fn(obs)
@@ -194,6 +197,7 @@ def collect_multi_piece_dr_buffer(
     piece_indices: Tuple[int, ...] = (0, 2, 3, 9, 12),
     regimes_per_piece: int = 6,
     seed: int = 11,
+    reward_kwargs: Optional[Dict[str, float]] = None,
 ) -> Dict[str, np.ndarray]:
     """Collect multi-piece domain-randomized transitions + 10-D tactile forces + 5-D physics labels.
 
@@ -252,6 +256,7 @@ def collect_multi_piece_dr_buffer(
                 rh_drift_m=rh_drift,
                 lh_drift_m=lh_drift,
                 key_damp_scale=damp,
+                **(reward_kwargs or {}),
             )
             comp_act = _oracle_comp_action(stiff, gain, rh_drift, lh_drift, damp, gantry_res_m=0.010)
             probe_group_id = cg_counter
@@ -618,11 +623,14 @@ def main() -> None:
     parser.add_argument("--damp", type=float, default=1.0)
     parser.add_argument("--drift", type=float, default=0.0070)
     parser.add_argument("--device", default="auto")
+    parser.add_argument("--hold-reward", type=float, default=0.5, help="Dense intended-key frame-hold reward (0 = strike-only).")
+    parser.add_argument("--unintended-hold-penalty", type=float, default=0.5, help="Penalty per frame of keys held outside intended windows.")
     parser.add_argument("--out", default="outputs/tdmpc2_world_model.pt")
     parser.add_argument("--json-out", default="outputs/tactile_tdmpc2_bench.json")
     args = parser.parse_args()
 
     events = build_excerpt_events(args.mxl, (args.window[0], args.window[1]))
+    reward_kwargs = dict(hold_reward=args.hold_reward, unintended_hold_penalty=args.unintended_hold_penalty)
     env = PerturbedPianoEnv(
         events=events,
         hands="both",
@@ -632,6 +640,7 @@ def main() -> None:
         act_gain_scale=args.gain,
         key_damp_scale=args.damp,
         lateral_drift_m=args.drift,
+        **reward_kwargs,
     )
 
     # 1. Unadapted Base Controller (action = 0)
@@ -677,7 +686,7 @@ def main() -> None:
             device=args.device,
         )
         if args.multi_piece:
-            dr_buf = collect_multi_piece_dr_buffer(regimes_per_piece=6, seed=11)
+            dr_buf = collect_multi_piece_dr_buffer(regimes_per_piece=6, seed=11, reward_kwargs=reward_kwargs)
             pre_stats = wm.fit(
                 dr_buf["obs"],
                 dr_buf["act"],
@@ -820,7 +829,9 @@ def main() -> None:
         print("| Unseen Regime | Base Hits | Adapted Hits | Strays | Base 20Hz F1 | Adapted 20Hz F1 | Inferred Drift (R/L) |")
         print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
         for title, ev_u, h_u, kw in suite:
-            u_env = PerturbedPianoEnv(events=ev_u, hands=h_u, control_hz=20.0, gantry_residual_m=0.010, **kw)
+            u_env = PerturbedPianoEnv(
+                events=ev_u, hands=h_u, control_hz=20.0, gantry_residual_m=0.010, **kw, **reward_kwargs
+            )
             u_base = run_eval_with_f1(u_env, lambda o: np.zeros(u_env.ACT_DIM, dtype=np.float32))
             u_adp, _, _, u_tac = adapt_and_eval_torch(
                 wm, u_env, rollouts=args.rollouts, pretrained=bool(args.multi_piece), seed=19
