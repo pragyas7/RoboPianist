@@ -128,7 +128,6 @@ def align_events(
         )
 
         # Greedy match: for each cand, find nearest-in-time unused ref
-        r_ptr = 0
         for c_idx in cand_idx_list:
             t_c = float(cand_events[c_idx].get("onset_sec", 0.0))
 
@@ -239,26 +238,24 @@ def compute_fingering_metrics(
         if L == 0:
             continue
 
-        num_events_compared += 1
-
-        # Per-note comparison
+        # Per-note comparison (only positions with a ground-truth reference finger)
+        compared_this_event = 0
         exact_notes_this_event = 0
         for i in range(L):
-            if ref_list[i] is None or cand_list[i] is None:
-                if ref_list[i] is None and cand_list[i] is None:
-                    num_notes_compared += 1
-                    num_notes_exact += 1
-                    exact_notes_this_event += 1
-                else:
-                    num_notes_compared += 1
+            if ref_list[i] is None:
                 continue
+            compared_this_event += 1
             num_notes_compared += 1
-            if int(ref_list[i]) == int(cand_list[i]):
+            if cand_list[i] is not None and int(ref_list[i]) == int(cand_list[i]):
                 num_notes_exact += 1
                 exact_notes_this_event += 1
 
-        # Per-event exactness
-        if exact_notes_this_event == L and len(ref_list) == len(cand_list):
+        if compared_this_event == 0:
+            continue
+
+        num_events_compared += 1
+        # Per-event exactness across all annotated reference positions
+        if exact_notes_this_event == compared_this_event and len(ref_list) == len(cand_list):
             num_events_exact += 1
 
     if num_events_compared > 0:

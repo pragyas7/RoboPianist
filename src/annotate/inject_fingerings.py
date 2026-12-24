@@ -136,7 +136,11 @@ def _inject_fingerings_into_events(events: List[JsonEvent]) -> List[JsonEvent]:
         pitches = e_new.get("pitches", [])
 
         if not pitches:
-            # Rest or malformed event: no fingering
+            # Rest or malformed event: consume matching solver slot so iterators stay aligned
+            if staff == 2 and lh_events:
+                next(lh_iter, None)
+            elif rh_events:
+                next(rh_iter, None)
             e_new["fingering"] = []
         else:
             if staff == 2 and lh_events:
@@ -171,7 +175,7 @@ def _load_from_musicxml(path: str) -> Dict[str, Any]:
       - parse_musicxml.notes_to_events
     """
     print(f"[inject_fingerings] Parsing MusicXML: {path}")
-    score = parse_musicxml.m21.converter.parse(path)
+    score = parse_musicxml.parse_score(path)
     note_table = parse_musicxml.extract_note_table(score)
     events_dataclass = parse_musicxml.notes_to_events(note_table)
 

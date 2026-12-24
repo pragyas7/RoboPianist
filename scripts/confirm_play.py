@@ -10,18 +10,14 @@ Listen to both. The text report is the pass/fail.
 import json
 import os
 import sys
-import wave
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
-
-import numpy as np
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from src.audio.piano_synth import SR as PIANO_SR, render_piano_audio, write_stereo_wav
 from src.control.player import KEY_DOWN, HandPlayer, estimate_sustain_pedal, load_events
 
-SR = 22050
 NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
 
@@ -72,7 +68,10 @@ def _planned_notes(
                 if finger is None:
                     continue
                 start = float(contact.get("strike_time_sec", onset))
-                release = float(contact.get("hold_end_sec", start + 0.2))
+                if pitch in durations:
+                    release = start + max(0.04, durations[pitch])
+                else:
+                    release = float(contact.get("hold_end_sec", start + 0.2))
                 asked.append(ScoreNote(pitch, start, release, int(finger)))
         else:
             for pitch in pitches:
@@ -126,41 +125,6 @@ def _match(
         matched.append((note, when))
     extra = [strikes[i] for i in order if not used[i]]
     return matched, missed, extra
-
-
-def _tone(midi: int, dur: float) -> np.ndarray:
-    count = max(1, int(SR * dur))
-    t = np.arange(count) / SR
-    freq = 440.0 * (2.0 ** ((midi - 69) / 12.0))
-    env = np.exp(-3.5 * t / max(dur, 0.05))
-    attack = min(count, int(0.008 * SR))
-    if attack > 1:
-        env[:attack] *= np.linspace(0.0, 1.0, attack)
-    wave_f = np.sin(2 * np.pi * freq * t) + 0.22 * np.sin(4 * np.pi * freq * t)
-    return wave_f * env
-
-
-def _render(tones: Sequence[Tuple[float, int, float]], seconds: float) -> np.ndarray:
-    buf = np.zeros(int(SR * seconds) + SR, dtype=np.float64)
-    for start, midi, dur in tones:
-        sample = _tone(midi, dur)
-        i = max(0, int(start * SR))
-        end = min(len(buf), i + len(sample))
-        if end > i:
-            buf[i:end] += sample[: end - i]
-    peak = float(np.max(np.abs(buf))) if buf.size else 1.0
-    if peak < 1e-8:
-        peak = 1.0
-    pcm = np.clip(buf / peak * 0.85, -1.0, 1.0)
-    return (pcm * 32767.0).astype(np.int16)
-
-
-def _write_wav(path: str, pcm: np.ndarray) -> None:
-    with wave.open(path, "w") as handle:
-        handle.setnchannels(1)
-        handle.setsampwidth(2)
-        handle.setframerate(SR)
-        handle.writeframes(pcm.tobytes())
 
 
 def _score_note_events(
@@ -217,8 +181,16 @@ def _fmt_notes(notes: Sequence[ScoreNote], limit: int = 12) -> str:
 
 def confirm(path: str, hands: str = "right") -> int:
     events = load_events(path)
+    explicit_pedal = None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw_plan = json.load(f)
+        if isinstance(raw_plan, dict) and raw_plan.get("pedal_intervals"):
+            explicit_pedal = [(float(a), float(b)) for a, b in raw_plan["pedal_intervals"]]
+    except Exception:
+        pass
     player = HandPlayer()
-    result = player.play(events, viewer=False, hands=hands)
+    result = player.play(events, viewer=False, hands=hands, pedal_intervals=explicit_pedal)
     planned, omitted = _planned_notes(events, hands=hands)
     # The player may have dropped a note the fingering still named.
     # Judge the keys against the notes it was asked to play.
@@ -237,14 +209,6 @@ def confirm(path: str, hands: str = "right") -> int:
     end = max((n.release for n in planned), default=1.0)
     if result.strikes:
         end = max(end, max(t for t, _ in result.strikes))
-    explicit_pedal = None
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            raw_plan = json.load(f)
-        if isinstance(raw_plan, dict) and raw_plan.get("pedal_intervals"):
-            explicit_pedal = [(float(a), float(b)) for a, b in raw_plan["pedal_intervals"]]
-    except Exception:
-        pass
     pedal = explicit_pedal or result.pedal_intervals or estimate_sustain_pedal(events)
     score_pcm = render_piano_audio(
         _score_note_events(events, hands=hands), end + 0.4, pedal_intervals=pedal

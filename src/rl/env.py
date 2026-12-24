@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import mujoco
 import numpy as np
 
+from src.control.gantry_planner import plan_sustain_pedal_schedule
 from src.control.player import (
     KEY_DOWN,
     TY_NOMINAL,
@@ -40,6 +41,7 @@ from src.control.player import (
     load_events,
     schedule_notes,
 )
+from src.control.safety_shield import apply_layer_a_shield, compute_bimanual_hover
 
 try:
     import gymnasium as gym
@@ -145,6 +147,7 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         self._intended_pitches: set[int] = set()
         self._matched_note_idxs: set[int] = set()
         self._held_down: set[int] = set()
+        self._strikes_1khz: List[Tuple[float, int]] = []
         self._total_strikes = 0
         self._total_hits = 0
         self._total_strays = 0
@@ -152,6 +155,7 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         self._step_tactile_peak = np.zeros(10, dtype=np.float32)
         self._step_finger_lag = np.zeros(10, dtype=np.float32)
         self._step_contact_err = np.zeros(4, dtype=np.float32)
+        self._pedal_schedule: List[Tuple[float, float]] = []
         self._rng = np.random.default_rng()
 
     def reset(
@@ -160,6 +164,8 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         seed: Optional[int] = None,
         options: Optional[Dict[str, Any]] = None,
     ) -> Tuple[np.ndarray, Dict[str, Any]]:
+        if _HAS_GYM:
+            super().reset(seed=seed)
         if seed is not None:
             self._rng = np.random.default_rng(seed)
         if options and "events" in options:
@@ -175,17 +181,22 @@ class BimanualPianoResidualEnv(_BASE_ENV):
             # Domain randomization: perturb key spring stiffness (+/-10%) and actuator gain (+/-8%)
             stiff_scale = float(self._rng.uniform(0.90, 1.10))
             gain_scale = float(self._rng.uniform(0.92, 1.08))
-            for midi, base_k in self._base_key_stiff.items():
-                jid = mujoco.mj_name2id(self.player.model, mujoco.mjtObj.mjOBJ_JOINT, f"k{midi}")
-                if jid >= 0:
-                    self.player.model.jnt_stiffness[jid] = base_k * stiff_scale
-            self.player._counterweight_keys_for_gravity()
-            for aid in range(self.player.model.nu):
-                name = mujoco.mj_id2name(self.player.model, mujoco.mjtObj.mjOBJ_ACTUATOR, aid) or ""
-                if name.startswith(("rh_A_", "lh_A_")):
-                    g = float(self._base_act_gain[aid]) * gain_scale
-                    self.player.model.actuator_gainprm[aid, 0] = g
-                    self.player.model.actuator_biasprm[aid, 1] = -g
+        else:
+            stiff_scale = 1.0
+            gain_scale = 1.0
+        for midi, base_k in self._base_key_stiff.items():
+            jid = mujoco.mj_name2id(self.player.model, mujoco.mjtObj.mjOBJ_JOINT, f"k{midi}")
+            if jid >= 0:
+                self.player.model.jnt_stiffness[jid] = base_k * stiff_scale
+                dof = int(self.player.model.jnt_dofadr[jid])
+                self.player.model.dof_damping[dof] = self._base_key_damp[midi]
+        self.player._counterweight_keys_for_gravity()
+        for aid in range(self.player.model.nu):
+            name = mujoco.mj_id2name(self.player.model, mujoco.mjtObj.mjOBJ_ACTUATOR, aid) or ""
+            if name.startswith(("rh_A_", "lh_A_")):
+                g = float(self._base_act_gain[aid]) * gain_scale
+                self.player.model.actuator_gainprm[aid, 0] = g
+                self.player.model.actuator_biasprm[aid, 1] = -g
         self._active_arms = []
         end_times: List[float] = []
         if use_rh and rh_notes:
@@ -215,8 +226,10 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         self._t = 0.0
         self._intended_notes = sorted(rh_notes + lh_notes, key=lambda n: (n.onset, n.pitch))
         self._intended_pitches = {n.pitch for n in self._intended_notes}
+        self._pedal_schedule = plan_sustain_pedal_schedule(self.events, self._intended_notes, self._duration)
         self._matched_note_idxs = set()
         self._held_down = set()
+        self._strikes_1khz = []
         self._total_strikes = 0
         self._total_hits = 0
         self._total_strays = 0
@@ -283,7 +296,8 @@ class BimanualPianoResidualEnv(_BASE_ENV):
                     continue
                 p = int(act.note.pitch)
                 qadr = self.player._key_q.get(p)
-                depth = float(d.qpos[qadr]) / KEY_DOWN if qadr is not None else 0.0
+                scale = self.player._key_scale.get(p, 1.0)
+                depth = (float(d.qpos[qadr]) * scale) / KEY_DOWN if qadr is not None else 0.0
                 deficits.append(float(np.clip(1.0 - depth, 0.0, 1.0)))
                 right_d = 0.0
                 left_d = 0.0
@@ -291,9 +305,11 @@ class BimanualPianoResidualEnv(_BASE_ENV):
                     qr = self.player._key_q.get(p + dp)
                     ql = self.player._key_q.get(p - dp)
                     if qr is not None:
-                        right_d += float(np.clip(d.qpos[qr] / KEY_DOWN, 0.0, 1.0))
+                        sr = self.player._key_scale.get(p + dp, 1.0)
+                        right_d += float(np.clip((d.qpos[qr] * sr) / KEY_DOWN, 0.0, 1.0))
                     if ql is not None:
-                        left_d += float(np.clip(d.qpos[ql] / KEY_DOWN, 0.0, 1.0))
+                        sl = self.player._key_scale.get(p - dp, 1.0)
+                        left_d += float(np.clip((d.qpos[ql] * sl) / KEY_DOWN, 0.0, 1.0))
                 slips.append(float(np.clip(right_d - left_d, -1.0, 1.0)))
             if deficits:
                 err[h_idx] = float(np.mean(deficits))
@@ -340,6 +356,7 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         )
 
         step_hits = 0
+        step_timing_bonus = 0.0
         step_strays = 0
         step_collisions = 0
         tac_peak = np.zeros(10, dtype=np.float32)
@@ -354,15 +371,7 @@ class BimanualPianoResidualEnv(_BASE_ENV):
             rh_hover = False
             lh_hover = False
             if use_both:
-                rh_x = float(self.player.data.qpos[self.player.rh._joint_q[self.player.rh._gantry_map["tx"]]])
-                lh_x = float(self.player.data.qpos[self.player.lh._joint_q[self.player.lh._gantry_map["tx"]]])
-                if (rh_x - lh_x) < 0.085:
-                    rh_busy = any(self.player.rh._active[f] is not None for f in range(1, 6))
-                    lh_busy = any(self.player.lh._active[f] is not None for f in range(1, 6))
-                    if not rh_busy:
-                        rh_hover = True
-                    elif not lh_busy:
-                        lh_hover = True
+                rh_hover, lh_hover = compute_bimanual_hover(self.player.rh, self.player.lh, self._t)
 
             for arm in self._active_arms:
                 arm.step_control(
@@ -370,13 +379,22 @@ class BimanualPianoResidualEnv(_BASE_ENV):
                     self._dt,
                     prefer_hover=(rh_hover if arm is self.player.rh else lh_hover),
                 )
-                if np.any(rh_act if arm is self.player.rh else lh_act):
-                    self._apply_residual(arm, rh_act if arm is self.player.rh else lh_act)
+
+            if use_both:
+                apply_layer_a_shield(self.player.rh, self.player.lh, self.player._layer_a_qp, self._dt)
+
+            for arm in self._active_arms:
+                arm_act = rh_act if arm is self.player.rh else lh_act
+                if np.any(arm_act):
+                    self._apply_residual(arm, arm_act)
 
             if self.player.lh is not None and self.player.lh not in self._active_arms:
                 self.player.lh._command(self.player.lh._gantry, self.player.lh._joints)
             if self.player.rh not in self._active_arms:
                 self.player.rh._command(self.player.rh._gantry, self.player.rh._joints)
+            if self.player._sustain_act_id >= 0:
+                ped_cmd = 1.0 if any((a - 0.020) <= self._t < (b - 0.020) for a, b in self._pedal_schedule) else 0.0
+                self.player.data.ctrl[self.player._sustain_act_id] = ped_cmd
 
             if self._has_gravity:
                 self.player.data.qfrc_applied[:] = 0.0
@@ -408,11 +426,12 @@ class BimanualPianoResidualEnv(_BASE_ENV):
             n_sub += 1
 
             for midi, qadr in self.player._key_q.items():
-                depth = float(self.player.data.qpos[qadr])
+                depth = float(self.player.data.qpos[qadr]) * self.player._key_scale.get(midi, 1.0)
                 if depth >= KEY_DOWN:
                     if midi not in self._held_down:
                         self._held_down.add(midi)
                         self._total_strikes += 1
+                        self._strikes_1khz.append((round(self._t, 4), midi))
                         matched_idx = None
                         for idx, note in enumerate(self._intended_notes):
                             if idx in self._matched_note_idxs:
@@ -424,6 +443,9 @@ class BimanualPianoResidualEnv(_BASE_ENV):
                             self._matched_note_idxs.add(matched_idx)
                             step_hits += 1
                             self._total_hits += 1
+                            lat_err = abs(self._t - self._intended_notes[matched_idx].onset)
+                            if lat_err <= 0.06:
+                                step_timing_bonus += 0.25 * (1.0 - lat_err / 0.06)
                         elif midi not in self._intended_pitches:
                             step_strays += 1
                             self._total_strays += 1
@@ -437,11 +459,18 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         denom = float(max(1, n_sub))
         self._step_finger_lag = (lag_acc / denom).astype(np.float32)
         self._step_contact_err = (cerr_acc / denom).astype(np.float32)
-        action_pen = 0.02 * float(np.sum(act * act))
-        reward = float(step_hits * 1.0 - step_strays * 2.0 - step_collisions * 5.0 - action_pen)
+        action_pen = 0.0025 * float(np.sum(act * act))
+        reward = float(
+            step_hits * 1.0 + step_timing_bonus - step_strays * 2.0 - step_collisions * 5.0 - action_pen
+        )
         terminated = bool(self._t >= self._duration)
         truncated = False
         return self._get_obs(), reward, terminated, truncated, self._info()
+
+    @property
+    def episode_strikes(self) -> List[Tuple[float, int]]:
+        """Exact 1 kHz physical key-strike timestamps `(time_sec, midi)` from the current episode."""
+        return list(self._strikes_1khz)
 
     def _get_obs(self) -> np.ndarray:
         obs = np.zeros(self.OBS_DIM, dtype=np.float32)
@@ -468,12 +497,13 @@ class BimanualPianoResidualEnv(_BASE_ENV):
         for midi in range(21, 109):
             qadr = self.player._key_q.get(midi)
             if qadr is not None:
-                obs[22 + (midi - 21)] = float(np.clip(d.qpos[qadr] / KEY_DOWN, 0.0, 1.5))
+                scale = self.player._key_scale.get(midi, 1.0)
+                obs[22 + (midi - 21)] = float(np.clip((d.qpos[qadr] * scale) / KEY_DOWN, 0.0, 1.5))
         # 10-D fingertip <touch> peak contact forces + 10-D proprioceptive tracking lag + 4-D contact errors
         obs[110:120] = self._step_tactile_peak
         obs[120:130] = self._step_finger_lag
         obs[130:134] = self._step_contact_err
-        return obs
+        return np.clip(obs, -10.0, 10.0).astype(np.float32)
 
     def _info(self) -> Dict[str, Any]:
         return {

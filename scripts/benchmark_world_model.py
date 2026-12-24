@@ -143,8 +143,6 @@ def run_eval_with_f1(
     obs, info = env.reset(seed=seed)
     total_r = 0.0
     key_frames = []
-    strikes = []
-    held = set()
     terminated = False
     while not terminated:
         action = act_fn(obs)
@@ -153,19 +151,11 @@ def run_eval_with_f1(
             on_transition(obs, action, next_obs, float(r), info["tactile"])
         obs = next_obs
         total_r += float(r)
-        k_row = obs[22:110] >= 1.0
-        key_frames.append(k_row)
-        for col in np.where(k_row)[0]:
-            m = int(col) + 21
-            if m not in held:
-                held.add(m)
-                strikes.append((info["time"], m))
-        for m in list(held):
-            if obs[22 + (m - 21)] < 0.45:
-                held.discard(m)
+        key_frames.append(obs[22:110] >= 1.0)
         if truncated:
             break
 
+    strikes = env.episode_strikes
     planned = [(n.pitch, n.onset, n.release) for n in env._intended_notes]
     f1m = compute_robopianist_f1(
         planned, np.asarray(key_frames, dtype=bool), strikes, fps=env.control_hz, onset_tol=0.060
@@ -181,15 +171,20 @@ def run_eval_with_f1(
 
 
 def _oracle_comp_action(
-    stiff: float, gain: float, rh_drift: float, lh_drift: float, damp: float, gantry_res_m: float = 0.010
+    stiff: float,
+    gain: float,
+    rh_drift: float,
+    lh_drift: float,
+    damp: float,
+    gantry_res_m: float = 0.010,
+    stiff_gain: float = 1.35,
 ) -> np.ndarray:
     """Physically grounded counter-drift + virtual-stiffness compensation for DR pretraining labels."""
     a = np.zeros(16, dtype=np.float32)
     a[0] = float(np.clip(-rh_drift / max(gantry_res_m, 1e-6), -0.95, 0.95))
     a[8] = float(np.clip(-lh_drift / max(gantry_res_m, 1e-6), -0.95, 0.95))
-    # Required virtual-stiffness boost beta = (1/gain - 1) + stiffness/damping margin, scaled by 1/1.35
     req_beta = (1.0 / max(gain, 0.35) - 1.0) + 0.18 * max(0.0, stiff - 1.0) + 0.10 * max(0.0, damp - 1.0)
-    fg = float(np.clip(req_beta / 1.35, -0.40, 0.95))
+    fg = float(np.clip(req_beta / max(stiff_gain, 1e-6), -0.40, 0.95))
     a[3:8] = fg
     a[11:16] = fg
     return a
@@ -288,7 +283,7 @@ def collect_multi_piece_dr_buffer(
 
 
 def _tactile_sysid_prior_action(
-    est_phys: Dict[str, float], gantry_res_m: float = 0.010
+    est_phys: Dict[str, float], gantry_res_m: float = 0.010, stiff_gain: float = 1.35
 ) -> np.ndarray:
     """Convert inferred physics from `wm.predict_physics(c)` into an initial compensation bias."""
     return _oracle_comp_action(
@@ -298,6 +293,7 @@ def _tactile_sysid_prior_action(
         lh_drift=float(np.clip(est_phys["lh_drift_mm"] / 1000.0, -0.010, 0.010)),
         damp=float(np.clip(est_phys["key_damp_scale"], 0.6, 3.0)),
         gantry_res_m=gantry_res_m,
+        stiff_gain=stiff_gain,
     )
 
 
@@ -419,32 +415,53 @@ def adapt_and_eval_torch(
             "key_damp_scale": 1.2,
         }
 
-    # Resolve RH and LH lateral drift signs & magnitudes independently from per-hand tactile contact + sysid!
-    def _resolve_hand_dx(tac_n: float, tac_p: float, sysid_drift_mm: float, r_n: float, r_p: float) -> float:
+    # Resolve RH and LH lateral drift signs & magnitudes independently from per-hand key deficit + tactile contact + sysid!
+    g_mm = max(env.gantry_residual_m * 1000.0, 1.0)
+
+    def _resolve_hand_dx(
+        tac_n: float,
+        tac_p: float,
+        def_n: float,
+        def_p: float,
+        sysid_drift_mm: float,
+        r_n: float,
+        r_p: float,
+    ) -> float:
         eps = 1e-4
+        # Per-hand intended-key deficit directly measures whether neg_probe vs pos_probe pressed THAT hand's keys!
+        if max(def_n, def_p) > 0.02 and abs(def_n - def_p) > 0.04:
+            if def_n < def_p:
+                mag = float(np.clip(abs(sysid_drift_mm) / g_mm, 0.58, 0.82)) if sysid_drift_mm > 1.5 else 0.70
+                return -mag
+            mag = float(np.clip(abs(sysid_drift_mm) / g_mm, 0.58, 0.82)) if sysid_drift_mm < -1.5 else 0.70
+            return +mag
         # Per-hand tactile signal dominates when that hand has notes; fall back to episode return otherwise
         if max(tac_n, tac_p) > 0.004:
-            if tac_n > 1.25 * tac_p + eps:
-                # Negative dx (positive physical drift) won tactile contact!
-                mag = float(np.clip(abs(sysid_drift_mm) / 10.0, 0.58, 0.82)) if sysid_drift_mm > 1.5 else 0.70
+            if tac_n > 1.20 * tac_p + eps:
+                mag = float(np.clip(abs(sysid_drift_mm) / g_mm, 0.58, 0.82)) if sysid_drift_mm > 1.5 else 0.70
                 return -mag
-            if tac_p > 1.25 * tac_n + eps:
-                # Positive dx (negative physical drift) won tactile contact!
-                mag = float(np.clip(abs(sysid_drift_mm) / 10.0, 0.58, 0.82)) if sysid_drift_mm < -1.5 else 0.70
+            if tac_p > 1.20 * tac_n + eps:
+                mag = float(np.clip(abs(sysid_drift_mm) / g_mm, 0.58, 0.82)) if sysid_drift_mm < -1.5 else 0.70
                 return +mag
         # Ambiguous or inactive hand -> use episode-level return sign blended with sysid
         if r_n > r_p + 1.0:
-            return -float(np.clip(abs(sysid_drift_mm) / 10.0, 0.58, 0.80)) if sysid_drift_mm > 1.0 else -0.70
+            return -float(np.clip(abs(sysid_drift_mm) / g_mm, 0.58, 0.80)) if sysid_drift_mm > 1.0 else -0.70
         if r_p > r_n + 1.0:
-            return +float(np.clip(abs(sysid_drift_mm) / 10.0, 0.58, 0.80)) if sysid_drift_mm < -1.0 else +0.70
-        return float(np.clip(-sysid_drift_mm / 10.0, -0.80, 0.80))
+            return +float(np.clip(abs(sysid_drift_mm) / g_mm, 0.58, 0.80)) if sysid_drift_mm < -1.0 else +0.70
+        return float(np.clip(-sysid_drift_mm / g_mm, -0.80, 0.80))
 
-    rh_dx = _resolve_hand_dx(d_neg["tac_rh"], d_pos["tac_rh"], est_phys["rh_drift_mm"], r_neg, r_pos)
-    lh_dx = _resolve_hand_dx(d_neg["tac_lh"], d_pos["tac_lh"], est_phys["lh_drift_mm"], r_neg, r_pos)
+    rh_dx = _resolve_hand_dx(
+        d_neg["tac_rh"], d_pos["tac_rh"], d_neg["def_rh"], d_pos["def_rh"], est_phys["rh_drift_mm"], r_neg, r_pos
+    )
+    lh_dx = _resolve_hand_dx(
+        d_neg["tac_lh"], d_pos["tac_lh"], d_neg["def_lh"], d_pos["def_lh"], est_phys["lh_drift_mm"], r_neg, r_pos
+    )
 
     # Estimate required virtual-stiffness effort from inferred gain/stiffness/damping
     if pretrained:
-        a_sys = _tactile_sysid_prior_action(est_phys, gantry_res_m=env.gantry_residual_m)
+        a_sys = _tactile_sysid_prior_action(
+            est_phys, gantry_res_m=env.gantry_residual_m, stiff_gain=env.finger_stiffness_gain
+        )
         fg_est = float(np.clip(np.mean(a_sys[[3, 4, 5, 6, 7]]), 0.55, 0.90))
     else:
         fg_est = 0.75
@@ -476,10 +493,7 @@ def adapt_and_eval_torch(
             used += 1
 
     # Calibrated physics estimate from frozen pretrained tactile System-ID encoder over active probes
-    if pretrained:
-        inferred_phys = est_phys
-    else:
-        inferred_phys = est_phys
+    inferred_phys = est_phys
 
     # Fine-tune TD-MPC2 world model + context-conditioned policy on the aligned real target replay
     def _fit_target(n_epochs: int, lr: float = 5e-4) -> Dict[str, float]:
@@ -569,6 +583,7 @@ def adapt_and_eval_torch(
     res["rew_mse"] = float(wm_stats["rew_mse"])
     res["q_ce"] = float(wm_stats["q_ce"])
     res["inferred_phys"] = inferred_phys
+    res["ttca_phys"] = wm.predict_physics(best_ctx)
     return res, wm, wm_stats, tac_mae
 
 
@@ -617,15 +632,17 @@ def main() -> None:
     best_mf_theta = theta.copy()
     for _ in range(args.rollouts // 2):
         eps = rng.normal(0.0, 1.0, size=theta.shape).astype(np.float32)
-        mf_pol.set_params(theta + 0.08 * eps)
+        theta_p = theta + 0.08 * eps
+        theta_m = theta - 0.08 * eps
+        mf_pol.set_params(theta_p)
         rp = run_eval_with_f1(env, mf_pol.act)["reward"]
-        mf_pol.set_params(theta - 0.08 * eps)
+        mf_pol.set_params(theta_m)
         rm = run_eval_with_f1(env, mf_pol.act)["reward"]
-        theta = theta + 0.03 * np.sign(rp - rm) * eps
-        for cand_r, cand_t in ((rp, theta + 0.08 * eps), (rm, theta - 0.08 * eps)):
+        for cand_r, cand_t in ((rp, theta_p), (rm, theta_m)):
             if cand_r > best_mf_r:
                 best_mf_r = cand_r
                 best_mf_theta = cand_t.copy()
+        theta = theta + 0.03 * np.sign(rp - rm) * eps
     mf_pol.set_params(best_mf_theta)
     r_mf = run_eval_with_f1(env, mf_pol.act)
     mf_sec = time.perf_counter() - t_mf

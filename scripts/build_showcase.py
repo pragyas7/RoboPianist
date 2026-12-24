@@ -39,6 +39,10 @@ def build_showcase(
     out_path: str = "outputs/showcase.html",
     bench_json: str = "outputs/conservatory_bench.json",
     dual_arm_json: str = "outputs/dual_arm_bench.json",
+    dual_arm_tier3_json: str = "outputs/dual_arm_tier3_bench.json",
+    dual_arm_hinged_json: str = "outputs/dual_arm_hinged_bench.json",
+    dynamics_json: str = "outputs/dynamics_bench.json",
+    full_length_json: str = "outputs/full_length_bench.json",
     tdmpc2_json: str = "outputs/tactile_tdmpc2_bench.json",
     fingering_json: str = "outputs/fingering_bench.json",
 ) -> str:
@@ -47,13 +51,19 @@ def build_showcase(
 
     data = _load_json(bench_json)
     da_data = _load_json(dual_arm_json)
+    da_t3_data = _load_json(dual_arm_tier3_json)
+    da_hg_data = _load_json(dual_arm_hinged_json)
+    dyn_data = _load_json(dynamics_json)
+    fl_data = _load_json(full_length_json)
     wm_data = _load_json(tdmpc2_json)
     fg_data = _load_json(fingering_json)
 
     pieces: List[dict] = data.get("pieces", [])
     summary_line = "16-Piece Conservatory + Official RoboPianist Suite"
     if data:
-        pedal_f1 = data.get("mean_pedal_f1_20hz")
+        pedal_f1 = data.get("mean_sounding_f1_20hz")
+        if pedal_f1 is None:
+            pedal_f1 = data.get("mean_pedal_f1_20hz")
         pedal_str = f" &middot; CC64 Pedal F1: <strong>{pedal_f1:.3f}</strong>" if pedal_f1 is not None else ""
         summary_line = (
             f"{data.get('total_matched')}/{data.get('total_planned')} notes "
@@ -85,6 +95,49 @@ def build_showcase(
         f"Palm Collisions: <strong>{da_data.get('total_palm_collisions', 0)}</strong> &middot; "
         f"Joint Limit Violations: <strong>{da_data.get('total_joint_limit_violations', 0)}</strong>"
     )
+
+    da_extra_lines = []
+    if da_t3_data:
+        da_extra_lines.append(
+            f"10-Piece Tier 1&ndash;3 Prismatic: <strong>{da_t3_data.get('total_matched')}/{da_t3_data.get('total_planned')} "
+            f"({da_t3_data.get('overall_hit_pct', 0):.2f}%)</strong> &middot; "
+            f"20Hz F1: <strong>{da_t3_data.get('mean_frame_f1_20hz', 0):.3f}</strong> &middot; "
+            f"CC64 F1: <strong>{da_t3_data.get('mean_pedal_f1_20hz', 0):.3f}</strong>"
+        )
+    if da_hg_data:
+        da_extra_lines.append(
+            f"6-Piece Hinged-Key Levers: <strong>{da_hg_data.get('total_matched')}/{da_hg_data.get('total_planned')} "
+            f"({da_hg_data.get('overall_hit_pct', 0):.2f}%)</strong> &middot; "
+            f"20Hz F1: <strong>{da_hg_data.get('mean_frame_f1_20hz', 0):.3f}</strong> &middot; "
+            f"Palm Collisions: <strong>{da_hg_data.get('total_palm_collisions', 0)}</strong>"
+        )
+    if da_extra_lines:
+        da_summary = da_summary + "<br/>" + "<br/>".join(da_extra_lines)
+
+    extra_sections = []
+    if dyn_data:
+        st = dyn_data.get("staircase") or {}
+        extra_sections.append(
+            f'<section><h2>Expressive Dynamics Calibration &amp; Full-Length Marathons</h2>'
+            f'<div class="banner">7-Step <code>ppp&rarr;fff</code> Physical Strike Staircase: '
+            f'<strong>{st.get("matched", 0)}/{st.get("total", 0)}</strong> &middot; '
+            f'Pure-Physical Pearson <strong>r = {st.get("phys_pearson_r", 0):.3f}</strong> (MAE {st.get("phys_vel_mae", 0):.1f}) &middot; '
+            f'Blended <strong>r = {st.get("blended_pearson_r", 0):.3f}</strong> &middot; '
+            f'5-Piece Repertoire Blended <strong>r = {dyn_data.get("mean_blended_pearson_r", 0):.3f}</strong> &middot; '
+            f'CC64 Pedal IoU <strong>{dyn_data.get("mean_pedal_iou", 0):.3f}</strong></div>'
+        )
+        if fl_data:
+            extra_sections.append(
+                f'<div class="banner">4 Full-Length (<code>--full</code>) Concert Marathons: '
+                f'<strong>{fl_data.get("total_matched")}/{fl_data.get("total_planned")} '
+                f'({fl_data.get("overall_hit_pct", 0):.2f}%)</strong> &middot; '
+                f'20Hz F1: <strong>{fl_data.get("mean_frame_f1_20hz", 0):.3f}</strong> &middot; '
+                f'CC64 F1: <strong>{fl_data.get("mean_sounding_f1_20hz", 0):.3f}</strong> &middot; '
+                f'&plusmn;50ms F1: <strong>{fl_data.get("mean_onset_f1_50ms", 0):.3f}</strong> &middot; '
+                f'Strays: <strong>{fl_data.get("total_strays", 0)}</strong></div>'
+            )
+        extra_sections.append("</section>")
+    extra_html = "".join(extra_sections)
 
     # Tactile-Context TD-MPC2 table rows
     prim = wm_data.get("primary") or {}
@@ -136,7 +189,10 @@ def build_showcase(
                 media_html = f'<video controls playsinline preload="metadata"{poster_attr} class="preview" src="{media_file}"></video>'
             else:
                 media_html = f'<img src="{media_file}" alt="{title}" class="preview"/>'
-        pf1_html = f"<span><strong>CC64 F1:</strong> {p['pedal_f1']:.3f}</span>" if "pedal_f1" in p else ""
+        pf1_val = p.get("sounding_f1")
+        if pf1_val is None:
+            pf1_val = p.get("pedal_f1")
+        pf1_html = f"<span><strong>CC64 F1:</strong> {pf1_val:.3f}</span>" if pf1_val is not None else ""
         cards_html.append(
             f"""
             <div class="card">
@@ -222,6 +278,8 @@ def build_showcase(
     </table>
     {unseen_html}
   </section>
+
+  {extra_html}
 
   {fg_banner}
 

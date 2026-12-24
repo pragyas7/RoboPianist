@@ -154,12 +154,14 @@ def _apply_hall_reverb(stereo: np.ndarray, sr: int = SR, wet: float = 0.18) -> n
 
 
 def _find_soundfont(soundfont: Optional[str] = None) -> Optional[str]:
-    if soundfont and os.path.exists(soundfont):
-        return soundfont
+    if soundfont is not None:
+        return soundfont if os.path.exists(soundfont) else None
     env_sf = os.environ.get("ROBO_PIANIST_SOUNDFONT")
     if env_sf and os.path.exists(env_sf):
         return env_sf
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     candidates = [
+        os.path.join(repo_root, "assets", "piano.sf2"),
         "assets/piano.sf2",
         "/usr/share/sounds/sf2/FluidR3_GM.sf2",
         "/opt/homebrew/share/soundfonts/default.sf2",
@@ -227,10 +229,14 @@ def _render_via_fluidsynth(
     pedal_intervals: Sequence[Tuple[float, float]],
     sf2_path: str,
     sr: int = SR,
+    duration: Optional[float] = None,
 ) -> Optional[np.ndarray]:
     fs = shutil.which("fluidsynth")
     if not fs or not sf2_path or not os.path.exists(sf2_path):
         return None
+    if not notes:
+        n_sil = max(sr, int(sr * max(0.5, float(duration or 1.0))))
+        return np.zeros((n_sil, 2), dtype=np.int16)
     try:
         with tempfile.TemporaryDirectory() as tmp:
             mid_p = os.path.join(tmp, "score.mid")
@@ -246,6 +252,18 @@ def _render_via_fluidsynth(
                 nch = w.getnchannels()
                 raw = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
             stereo = raw.reshape(-1, 2) if nch == 2 else np.hstack([raw.reshape(-1, 1), raw.reshape(-1, 1)])
+            if duration is not None and duration > 0.0:
+                max_samples = max(sr, int(sr * (float(duration) + 1.4)))
+                min_samples = int(sr * float(duration))
+                if stereo.shape[0] > max_samples:
+                    stereo = stereo[:max_samples].copy()
+                    fade = min(int(0.05 * sr), stereo.shape[0])
+                    if fade > 1:
+                        ramp = np.linspace(1.0, 0.0, fade, dtype=np.float64)[:, None]
+                        stereo[-fade:] = np.round(stereo[-fade:].astype(np.float64) * ramp).astype(np.int16)
+                elif stereo.shape[0] < min_samples:
+                    pad = np.zeros((min_samples - stereo.shape[0], 2), dtype=np.int16)
+                    stereo = np.vstack([stereo, pad])
             peak = float(np.max(np.abs(stereo))) if stereo.size else 0.0
             if peak > 1.0:
                 stereo = np.clip(stereo.astype(np.float64) * (0.88 * 32767.0 / peak), -32767.0, 32767.0).astype(np.int16)
@@ -269,7 +287,7 @@ def render_piano_audio(
     """
     sf2 = _find_soundfont(soundfont)
     if sf2 is not None:
-        fs_pcm = _render_via_fluidsynth(notes, pedal_intervals, sf2, sr=sr)
+        fs_pcm = _render_via_fluidsynth(notes, pedal_intervals, sf2, sr=sr, duration=duration)
         if fs_pcm is not None and fs_pcm.size > 0:
             return fs_pcm
     n_total = max(sr, int(sr * (duration + 1.4)))

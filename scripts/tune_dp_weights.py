@@ -72,7 +72,8 @@ def tune_weights(
         H.FINGER_BIAS.update(cand_bias)
         H.THUMB_CROSS_COST.update(cand_cross)
         m = _score_suite(pig_dir=pig_dir)
-        if m["legal_min"] >= 100.0 and (
+        min_legal_req = 100.0 if pig_dir is None else max(0.0, base["legal_min"] - 0.1)
+        if m["legal_min"] >= min_legal_req and (
             m["note_acc"] > best_metrics["note_acc"] + 1e-6
             or (
                 abs(m["note_acc"] - best_metrics["note_acc"]) <= 1e-6

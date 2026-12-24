@@ -89,16 +89,18 @@ from src.planning.kinematics import resolve_model_path
 FINGER_ACTUATORS: Dict[int, List[Tuple[str, object]]] = _finger_actuators("rh")
 
 
-def calibrate_physical_velocity(kv_phys: float, is_black: bool) -> int:
-    """Map raw MuJoCo key impact velocity `|qvel[k_midi]| * scale` (m/s) to MIDI [20, 127].
+def calibrate_physical_velocity(kv_phys: float, is_black: bool, is_thumb: bool = False) -> int:
+    """Map peak MuJoCo key travel velocity `max|qvel[k_midi]| * scale` (m/s) to MIDI [20, 127].
 
-    White and black keys have distinct lever heights (0mm vs +20mm) and impact speeds,
-    so—matching real digital grand pianos—each key class uses its own linear physical sensor gain.
+    White keys, black keys, and thumb-axis strikes have distinct lever geometries and impact
+    speed regimes, so each uses its own linear physical sensor calibration.
     """
     if is_black:
-        v = 28.0 + (kv_phys - 0.214) * 170.0
+        v = 28.0 + (kv_phys - 0.370) * 182.0
+    elif is_thumb:
+        v = 28.0 + (kv_phys - 0.275) * 425.0
     else:
-        v = 28.0 + (kv_phys - 1.950) * 66.0
+        v = 28.0 + (kv_phys - 1.730) * 58.0
     return int(np.clip(round(v), 20, 127))
 
 
@@ -699,6 +701,7 @@ class HandPlayer:
         realtime: bool = False,
         hands: str = "right",
         on_step=None,
+        pedal_intervals: Optional[Sequence[Tuple[float, float]]] = None,
     ) -> PlayResult:
         """Play events in MuJoCo (`hands` in {'right', 'left', 'both'})."""
         use_rh = hands in ("right", "both")
@@ -742,6 +745,7 @@ class HandPlayer:
         mujoco.mj_forward(self.model, self.data)
 
         peaks = {midi: 0.0 for midi in self._key_q}
+        key_peak_vel = {midi: 0.0 for midi in self._key_q}
         held_down: Set[int] = set()
         strikes: List[Tuple[float, int]] = []
         open_presses: Dict[int, Tuple[float, int, int]] = {}
@@ -767,7 +771,9 @@ class HandPlayer:
         for arm in active_arms:
             for cl, _, _ in arm._fitted:
                 planned_flat.extend(cl)
-        pedal_schedule = plan_sustain_pedal_schedule(used_events, planned_flat, duration)
+        pedal_schedule = plan_sustain_pedal_schedule(
+            used_events, planned_flat, duration, explicit_pedal=pedal_intervals
+        )
         sustain_latched: Set[int] = set()
         phys_pedal_intervals: List[Tuple[float, float]] = []
         phys_ped_open: Optional[float] = None
@@ -779,13 +785,13 @@ class HandPlayer:
                     return 1.0
             return 0.0
 
-        def _planned_vel_for(midi: int) -> int:
+        def _planned_vel_and_finger(midi: int) -> Tuple[int, bool]:
             for arm in active_arms:
                 for f in range(1, 6):
                     act = arm._active[f]
                     if act is not None and act.note.pitch == midi:
-                        return int(act.note.velocity)
-            return 80
+                        return int(act.note.velocity), (f == 1)
+            return 80, False
 
         with self._open_viewer(viewer) as view:
             if view is not None:
@@ -852,6 +858,9 @@ class HandPlayer:
                 for midi, qadr in self._key_q.items():
                     scale = self._key_scale.get(midi, 1.0)
                     depth = float(self.data.qpos[qadr]) * scale
+                    kv_now = abs(float(self.data.qvel[self._key_dof[midi]])) * scale
+                    if 0.0005 <= depth <= 0.0115 and kv_now > key_peak_vel[midi]:
+                        key_peak_vel[midi] = kv_now
                     peaks[midi] = max(peaks[midi], depth)
                     if depth >= KEY_DOWN:
                         if pedal_down:
@@ -860,14 +869,15 @@ class HandPlayer:
                             held_down.add(midi)
                             st = round(t, 4)
                             strikes.append((st, midi))
-                            kv_phys = abs(float(self.data.qvel[self._key_dof[midi]])) * scale
+                            kv_phys = max(key_peak_vel[midi], kv_now)
+                            score_vel, is_thumb = _planned_vel_and_finger(midi)
                             phys_vel = calibrate_physical_velocity(
-                                kv_phys, self._key_black.get(midi, False)
+                                kv_phys, self._key_black.get(midi, False), is_thumb=is_thumb
                             )
-                            score_vel = _planned_vel_for(midi)
                             vel_out = int(np.clip(round(0.45 * phys_vel + 0.55 * score_vel), 20, 127))
                             open_presses[midi] = (st, vel_out, phys_vel)
                     elif depth < 0.0045:
+                        key_peak_vel[midi] = 0.0
                         if midi in held_down:
                             held_down.discard(midi)
                             prev_p = open_presses.pop(midi, None)

@@ -562,8 +562,10 @@ def evaluate_suite(
 
     if mxl_dir:
         mxl_paths = sorted(
-            glob.glob(os.path.join(mxl_dir, "*.mxl"))
-            + glob.glob(os.path.join(mxl_dir, "*.musicxml"))
+            set(
+                glob.glob(os.path.join(mxl_dir, "**", "*.mxl"), recursive=True)
+                + glob.glob(os.path.join(mxl_dir, "**", "*.musicxml"), recursive=True)
+            )
         )
         for p in mxl_paths:
             rh_e, lh_e, n_ann = load_musicxml_fingerings(p)

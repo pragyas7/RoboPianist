@@ -19,9 +19,7 @@ def resolve_model_path(model_path: Optional[str] = None) -> str:
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     candidates.extend([
         os.path.join(repo_root, "assets", "scene_shadow.xml"),
-        os.path.join(repo_root, "assets", "scene.xml"),
         "assets/scene_shadow.xml",
-        "assets/scene.xml",
     ])
 
     for candidate in candidates:
@@ -66,7 +64,8 @@ class HandKinematics:
             self.data.qpos[:] = q
         mujoco.mj_kinematics(self.model, self.data)
         site_id = self.site_ids.get(finger_idx)
-        if site_id is None or site_id < 0: return np.zeros(3), np.eye(3), np.zeros((6, self.n_dof))
+        if site_id is None or site_id < 0:
+            return np.zeros(3), np.eye(3), np.zeros((6, self.model.nv))
         pos = self.data.site_xpos[site_id].copy()
         mat = self.data.site_xmat[site_id].reshape(3, 3).copy()
         mujoco.mj_jacSite(self.model, self.data, self.jacp, self.jacr, site_id)

@@ -87,6 +87,10 @@ class OnlineFingeringAssigner:
         self.held: Dict[str, Dict[int, int]] = {"right": {}, "left": {}}  # finger -> pitch
         self.palm_pitch: Dict[str, float] = {"right": 67.0, "left": 53.0}
 
+    def reset(self) -> None:
+        self.held = {"right": {}, "left": {}}
+        self.palm_pitch = {"right": 67.0, "left": 53.0}
+
     def assign_note_on(self, pitch: int) -> Tuple[str, int, List[int]]:
         """Assign incoming MIDI `pitch` to `(hand, finger, released_fingers)` using dynamic hand proximity."""
         rh_free = [f for f in range(1, 6) if f not in self.held["right"]]
@@ -233,6 +237,7 @@ class StreamingPianoTeleop:
                 j.update(arm._retract_finger_joints(f, "white"))
             return j
 
+        self.assigner.reset()
         mujoco.mj_resetData(self.model, self.data)
         self.player.rh._gantry = np.array([0.74, TY_NOMINAL, TZ_PRESS], dtype=float)
         self.player.rh._joints = _ready_joints(self.player.rh)
@@ -243,12 +248,21 @@ class StreamingPianoTeleop:
             self.player.lh.write_initial_state()
         mujoco.mj_forward(self.model, self.data)
 
-        # Boost flexion servo tracking for crisp zero-lookahead response
+        # Boost flexion servo tracking for crisp zero-lookahead response (restored in finally)
+        saved_gains: List[Tuple[int, float, float, float]] = []
         for arm in (self.player.rh, self.player.lh):
             if arm is None:
                 continue
             for aids in arm._flex_acts.values():
                 for aid in aids:
+                    saved_gains.append(
+                        (
+                            aid,
+                            float(self.model.actuator_gainprm[aid, 0]),
+                            float(self.model.actuator_biasprm[aid, 1]),
+                            float(self.model.actuator_biasprm[aid, 2]),
+                        )
+                    )
                     kp = arm._base_flex_kp[aid] * 2.15
                     kv = arm._base_flex_kv[aid] * 1.10
                     self.model.actuator_gainprm[aid, 0] = kp
@@ -274,103 +288,119 @@ class StreamingPianoTeleop:
         step = 0
         wall0 = time.perf_counter()
 
-        while t <= duration:
-            # Ingest ONLY events with e.time_sec <= t (strict zero lookahead!)
-            while ev_idx < len(ev_sorted) and ev_sorted[ev_idx].time_sec <= t:
-                e = ev_sorted[ev_idx]
-                ev_idx += 1
-                if e.kind == "note_on" and e.velocity > 0 and 21 <= e.pitch <= 108:
-                    # Release any prior assignment on the exact same pitch before re-striking
-                    prev_rel = self.assigner.release_pitch(e.pitch)
-                    if prev_rel is not None:
-                        active[prev_rel[0]].pop(prev_rel[1], None)
-                    hand, fg, rel_fs = self.assigner.assign_note_on(e.pitch)
-                    for rf in rel_fs:
-                        active[hand].pop(rf, None)
-                    active[hand][fg] = (e.pitch, e.velocity, t)
-                    requested_onsets.append((t, e.pitch))
-                elif e.kind == "note_off" or (e.kind == "note_on" and e.velocity == 0):
-                    rel = self.assigner.release_pitch(e.pitch)
-                    if rel is not None:
-                        active[rel[0]].pop(rel[1], None)
-                elif e.kind == "cc64":
-                    pedal_down_cmd = 1.0 if e.pitch >= 64 else 0.0
+        try:
+            with self.player._open_viewer(viewer) as view:
+                if view is not None:
+                    view.cam.lookat[:] = [0.64, -0.10, 0.04]
+                    view.cam.distance = 0.85
+                    view.cam.azimuth = 115.0
+                    view.cam.elevation = -32.0
+                    view.sync()
 
-            # Update gantry + finger targets online every 2ms (step_dt = 2 * dt)
-            if step % 2 == 0:
-                step_dt = 2.0 * dt
-                rh_g_des, rh_j_des = self._compute_hand_targets(
-                    self.player.rh, active["right"], self.player.rh._gantry, t
-                )
-                lh_g_des, lh_j_des = (
-                    self._compute_hand_targets(self.player.lh, active["left"], self.player.lh._gantry, t)
-                    if self.player.lh is not None
-                    else (None, None)
-                )
-                # Enforce minimum bimanual palm separation (75mm)
-                if lh_g_des is not None and rh_g_des[0] - lh_g_des[0] < 0.075:
-                    mid = 0.5 * (rh_g_des[0] + lh_g_des[0])
-                    rh_g_des[0] = mid + 0.038
-                    lh_g_des[0] = mid - 0.038
+                while t <= duration and (view is None or view.is_running()):
+                    # Ingest ONLY events with e.time_sec <= t (strict zero lookahead!)
+                    while ev_idx < len(ev_sorted) and ev_sorted[ev_idx].time_sec <= t:
+                        e = ev_sorted[ev_idx]
+                        ev_idx += 1
+                        if e.kind == "note_on" and e.velocity > 0 and 21 <= e.pitch <= 108:
+                            # Release any prior assignment on the exact same pitch before re-striking
+                            prev_rel = self.assigner.release_pitch(e.pitch)
+                            if prev_rel is not None:
+                                active[prev_rel[0]].pop(prev_rel[1], None)
+                            hand, fg, rel_fs = self.assigner.assign_note_on(e.pitch)
+                            for rf in rel_fs:
+                                active[hand].pop(rf, None)
+                            active[hand][fg] = (e.pitch, e.velocity, t)
+                            requested_onsets.append((t, e.pitch))
+                        elif e.kind == "note_off" or (e.kind == "note_on" and e.velocity == 0):
+                            rel = self.assigner.release_pitch(e.pitch)
+                            if rel is not None:
+                                active[rel[0]].pop(rel[1], None)
+                        elif e.kind == "cc64":
+                            pedal_down_cmd = 1.0 if e.pitch >= 64 else 0.0
 
-                self.player.rh._gantry = slew(self.player.rh._gantry, rh_g_des, MAX_GANTRY_SPEED * 2.2 * step_dt)
-                for jn, tgt in rh_j_des.items():
-                    cur = self.player.rh._joints.get(jn, 0.0)
-                    self.player.rh._joints[jn] = float(
-                        cur + np.clip(tgt - cur, -MAX_JOINT_SPEED * 2.5 * step_dt, MAX_JOINT_SPEED * 2.5 * step_dt)
-                    )
-                self.player.rh._command(self.player.rh._gantry, self.player.rh._joints)
-
-                if self.player.lh is not None and lh_g_des is not None and lh_j_des is not None:
-                    self.player.lh._gantry = slew(self.player.lh._gantry, lh_g_des, MAX_GANTRY_SPEED * 2.2 * step_dt)
-                    for jn, tgt in lh_j_des.items():
-                        cur = self.player.lh._joints.get(jn, 0.0)
-                        self.player.lh._joints[jn] = float(
-                            cur + np.clip(tgt - cur, -MAX_JOINT_SPEED * 2.5 * step_dt, MAX_JOINT_SPEED * 2.5 * step_dt)
+                    # Update gantry + finger targets online every 2ms (step_dt = 2 * dt)
+                    if step % 2 == 0:
+                        step_dt = 2.0 * dt
+                        rh_g_des, rh_j_des = self._compute_hand_targets(
+                            self.player.rh, active["right"], self.player.rh._gantry, t
                         )
-                    self.player.lh._command(self.player.lh._gantry, self.player.lh._joints)
+                        lh_g_des, lh_j_des = (
+                            self._compute_hand_targets(self.player.lh, active["left"], self.player.lh._gantry, t)
+                            if self.player.lh is not None
+                            else (None, None)
+                        )
+                        # Enforce minimum bimanual palm separation (75mm)
+                        if lh_g_des is not None and rh_g_des[0] - lh_g_des[0] < 0.075:
+                            mid = 0.5 * (rh_g_des[0] + lh_g_des[0])
+                            rh_g_des[0] = mid + 0.038
+                            lh_g_des[0] = mid - 0.038
 
-                if self.player._sustain_act_id >= 0:
-                    self.data.ctrl[self.player._sustain_act_id] = pedal_down_cmd
+                        self.player.rh._gantry = slew(self.player.rh._gantry, rh_g_des, MAX_GANTRY_SPEED * 2.2 * step_dt)
+                        for jn, tgt in rh_j_des.items():
+                            cur = self.player.rh._joints.get(jn, 0.0)
+                            self.player.rh._joints[jn] = float(
+                                cur + np.clip(tgt - cur, -MAX_JOINT_SPEED * 2.5 * step_dt, MAX_JOINT_SPEED * 2.5 * step_dt)
+                            )
+                        self.player.rh._command(self.player.rh._gantry, self.player.rh._joints)
 
-            if has_gravity:
-                self.data.qfrc_applied[:] = 0.0
-                self.data.qfrc_applied[self.player._arm_dofs] = self.data.qfrc_bias[self.player._arm_dofs]
-            mujoco.mj_step(self.model, self.data)
+                        if self.player.lh is not None and lh_g_des is not None and lh_j_des is not None:
+                            self.player.lh._gantry = slew(self.player.lh._gantry, lh_g_des, MAX_GANTRY_SPEED * 2.2 * step_dt)
+                            for jn, tgt in lh_j_des.items():
+                                cur = self.player.lh._joints.get(jn, 0.0)
+                                self.player.lh._joints[jn] = float(
+                                    cur + np.clip(tgt - cur, -MAX_JOINT_SPEED * 2.5 * step_dt, MAX_JOINT_SPEED * 2.5 * step_dt)
+                                )
+                            self.player.lh._command(self.player.lh._gantry, self.player.lh._joints)
 
-            # Physical sustain pedal telemetry
-            p_down = bool(self.player._sustain_qadr >= 0 and float(self.data.qpos[self.player._sustain_qadr]) >= 0.5)
-            if p_down and ped_open is None:
-                ped_open = round(t, 4)
-            elif not p_down and ped_open is not None:
-                pedal_intervals.append((ped_open, round(t, 4)))
-                ped_open = None
+                        if self.player._sustain_act_id >= 0:
+                            self.data.ctrl[self.player._sustain_act_id] = pedal_down_cmd
 
-            # Key strikes
-            for midi, qadr in self.player._key_q.items():
-                scale = self.player._key_scale.get(midi, 1.0)
-                depth = float(self.data.qpos[qadr]) * scale
-                if depth >= KEY_DOWN:
-                    if midi not in held_down:
-                        held_down.add(midi)
-                        st = round(t, 4)
-                        strikes.append((st, midi))
-                        kv = abs(float(self.data.qvel[self.player._key_dof[midi]])) * scale
-                        pvel = calibrate_physical_velocity(kv, self.player._key_black.get(midi, False))
-                        open_presses[midi] = (st, pvel)
-                elif depth < 0.0045 and midi in held_down:
-                    held_down.discard(midi)
-                    prev = open_presses.pop(midi, None)
-                    if prev is not None:
-                        strike_events.append((prev[0], midi, prev[1], round(t, 4)))
+                    if has_gravity:
+                        self.data.qfrc_applied[:] = 0.0
+                        self.data.qfrc_applied[self.player._arm_dofs] = self.data.qfrc_bias[self.player._arm_dofs]
+                    mujoco.mj_step(self.model, self.data)
 
-            if realtime and step % 16 == 0:
-                ahead = t - (time.perf_counter() - wall0)
-                if ahead > 0.0:
-                    time.sleep(ahead)
+                    # Physical sustain pedal telemetry
+                    p_down = bool(self.player._sustain_qadr >= 0 and float(self.data.qpos[self.player._sustain_qadr]) >= 0.5)
+                    if p_down and ped_open is None:
+                        ped_open = round(t, 4)
+                    elif not p_down and ped_open is not None:
+                        pedal_intervals.append((ped_open, round(t, 4)))
+                        ped_open = None
 
-            step += 1
-            t += dt
+                    # Key strikes
+                    for midi, qadr in self.player._key_q.items():
+                        scale = self.player._key_scale.get(midi, 1.0)
+                        depth = float(self.data.qpos[qadr]) * scale
+                        if depth >= KEY_DOWN:
+                            if midi not in held_down:
+                                held_down.add(midi)
+                                st = round(t, 4)
+                                strikes.append((st, midi))
+                                kv = abs(float(self.data.qvel[self.player._key_dof[midi]])) * scale
+                                pvel = calibrate_physical_velocity(kv, self.player._key_black.get(midi, False))
+                                open_presses[midi] = (st, pvel)
+                        elif depth < 0.0045 and midi in held_down:
+                            held_down.discard(midi)
+                            prev = open_presses.pop(midi, None)
+                            if prev is not None:
+                                strike_events.append((prev[0], midi, prev[1], round(t, 4)))
+
+                    if view is not None and step % 16 == 0:
+                        view.sync()
+                    if realtime and step % 16 == 0:
+                        ahead = t - (time.perf_counter() - wall0)
+                        if ahead > 0.0:
+                            time.sleep(ahead)
+
+                    step += 1
+                    t += dt
+        finally:
+            for aid, kp0, bp1, bp2 in saved_gains:
+                self.model.actuator_gainprm[aid, 0] = kp0
+                self.model.actuator_biasprm[aid, 1] = bp1
+                self.model.actuator_biasprm[aid, 2] = bp2
 
         for midi, (st, pvel) in open_presses.items():
             strike_events.append((st, midi, pvel, round(duration, 4)))
@@ -434,6 +464,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     parser.add_argument("--keyboard", action="store_true", help="Interactive terminal QWERTY piano (C4-C5 + space pedal).")
     parser.add_argument("--split", type=int, default=60, help="MIDI split pitch between LH (<split) and RH (>=split).")
     parser.add_argument("--max-seconds", type=float, default=12.0)
+    parser.add_argument("--viewer", action="store_true", help="Open interactive MuJoCo viewer (use mjpython on macOS).")
     parser.add_argument("--realtime", action="store_true", help="Pace simulation to wall-clock time.")
     args = parser.parse_args(argv)
 
@@ -441,7 +472,7 @@ def main(argv: Optional[List[str]] = None) -> None:
 
     if args.midi_file:
         evs = midi_file_to_teleop_events(args.midi_file)
-        res = teleop.run_stream(evs, max_seconds=args.max_seconds, realtime=args.realtime)
+        res = teleop.run_stream(evs, max_seconds=args.max_seconds, viewer=args.viewer, realtime=args.realtime)
         print(
             f"[Online Zero-Lookahead Teleop] {os.path.basename(args.midi_file)}: "
             f"{res.notes_hit}/{res.notes_requested} notes hit ({res.hit_pct:.1f}%), "
@@ -455,7 +486,7 @@ def main(argv: Optional[List[str]] = None) -> None:
             import mido  # type: ignore
         except ImportError as exc:
             raise RuntimeError("Live MIDI port teleop requires `pip install mido python-rtmidi`.") from exc
-        print(f"[Teleop] Listening on live MIDI port '{args.midi_port}' for {args.max_seconds:.1f}s...")
+        print(f"[Teleop] Recording live MIDI port '{args.midi_port}' for {args.max_seconds:.1f}s...")
         captured: List[TeleopEvent] = []
         t0 = time.perf_counter()
         with mido.open_input(args.midi_port) as port:
@@ -469,7 +500,7 @@ def main(argv: Optional[List[str]] = None) -> None:
                     elif msg.type == "control_change" and msg.control == 64:
                         captured.append(TeleopEvent(now, "cc64", int(msg.value), 0))
                 time.sleep(0.002)
-        res = teleop.run_stream(captured, max_seconds=args.max_seconds)
+        res = teleop.run_stream(captured, max_seconds=args.max_seconds, viewer=args.viewer, realtime=args.realtime)
         print(f"[Live MIDI Teleop] {res.notes_hit}/{res.notes_requested} notes hit ({res.hit_pct:.1f}%), lat={res.mean_latency_ms:.1f}ms")
         return
 
@@ -479,24 +510,50 @@ def main(argv: Optional[List[str]] = None) -> None:
         "and press Enter to perform in MuJoCo (empty line quits):"
     )
     if not sys.stdin.isatty():
-        seq = "asdfghjk"
+        lines = ["asdfghjk"]
     else:
-        seq = input("> ").strip().lower()
-    evs: List[TeleopEvent] = []
-    t = 0.25
-    ped = False
-    for ch in seq:
-        if ch == " ":
-            ped = not ped
-            evs.append(TeleopEvent(t, "cc64", 127 if ped else 0, 0))
-            continue
-        p = QWERTY_MIDI_MAP.get(ch)
-        if p is not None:
-            evs.append(TeleopEvent(t, "note_on", p, 92))
-            evs.append(TeleopEvent(t + 0.22, "note_off", p, 0))
-            t += 0.28
-    res = teleop.run_stream(evs, max_seconds=args.max_seconds)
-    print(f"[QWERTY Teleop] {res.notes_hit}/{res.notes_requested} notes hit ({res.hit_pct:.1f}%), lat={res.mean_latency_ms:.1f}ms")
+        lines = []
+        while True:
+            try:
+                line = input("> ").strip().lower()
+            except EOFError:
+                break
+            if not line:
+                break
+            lines.append(line)
+            evs: List[TeleopEvent] = []
+            t = 0.25
+            ped = False
+            for ch in line:
+                if ch == " ":
+                    ped = not ped
+                    evs.append(TeleopEvent(t, "cc64", 127 if ped else 0, 0))
+                    continue
+                p = QWERTY_MIDI_MAP.get(ch)
+                if p is not None:
+                    evs.append(TeleopEvent(t, "note_on", p, 92))
+                    evs.append(TeleopEvent(t + 0.22, "note_off", p, 0))
+                    t += 0.28
+            res = teleop.run_stream(evs, max_seconds=args.max_seconds, viewer=args.viewer, realtime=args.realtime)
+            print(f"[QWERTY Teleop] {res.notes_hit}/{res.notes_requested} notes hit ({res.hit_pct:.1f}%), lat={res.mean_latency_ms:.1f}ms")
+        return
+
+    for seq in lines:
+        evs = []
+        t = 0.25
+        ped = False
+        for ch in seq:
+            if ch == " ":
+                ped = not ped
+                evs.append(TeleopEvent(t, "cc64", 127 if ped else 0, 0))
+                continue
+            p = QWERTY_MIDI_MAP.get(ch)
+            if p is not None:
+                evs.append(TeleopEvent(t, "note_on", p, 92))
+                evs.append(TeleopEvent(t + 0.22, "note_off", p, 0))
+                t += 0.28
+        res = teleop.run_stream(evs, max_seconds=args.max_seconds, viewer=args.viewer, realtime=args.realtime)
+        print(f"[QWERTY Teleop] {res.notes_hit}/{res.notes_requested} notes hit ({res.hit_pct:.1f}%), lat={res.mean_latency_ms:.1f}ms")
 
 
 if __name__ == "__main__":

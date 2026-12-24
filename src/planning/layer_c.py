@@ -124,12 +124,17 @@ class LayerCPlanner:
         if not pitches or not fingers or len(pitches) != len(fingers):
             return []
 
-        # Build a pitch → velocity map from notes[]
+        # Build pitch -> velocity & duration maps from notes[]
         vel_map: Dict[int, int] = {}
+        dur_map: Dict[int, float] = {}
         for note in notes_meta:
+            if "pitch_midi" not in note:
+                continue
             p = int(note.get("pitch_midi"))
             v = int(note.get("velocity", 64))
             vel_map[p] = v
+            if "duration_sec" in note or "duration" in note:
+                dur_map[p] = max(0.04, float(note.get("duration_sec", note.get("duration", self.t_hold))))
 
         contacts: List[ContactSpec] = []
 
@@ -143,7 +148,7 @@ class LayerCPlanner:
 
             pretouch_start = max(0.0, onset_sec - self.t_pretouch)
             strike_time = onset_sec
-            hold_end = onset_sec + self.t_hold
+            hold_end = onset_sec + dur_map.get(pitch, self.t_hold)
             release_end = hold_end + self.t_release
 
             vel = vel_map.get(pitch, 64)

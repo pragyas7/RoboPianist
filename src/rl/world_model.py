@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from src.rl.flow_policy import HAS_TORCH, resolve_torch_device
+from src.rl.flow_policy import HAS_TORCH, _no_grad, resolve_torch_device
 
 if HAS_TORCH:
     import torch
@@ -42,7 +42,7 @@ class ResidualLatentWorldModel:
 
     def __init__(
         self,
-        obs_dim: int = 110,
+        obs_dim: int = 134,
         act_dim: int = 16,
         latent_dim: int = 48,
         hidden_dim: int = 96,
@@ -575,18 +575,18 @@ class TDMPC2WorldModel:
         arr = ((np.asarray(obs, dtype=np.float32) - self.obs_mean) / self.obs_std).astype(np.float32)
         return torch.from_numpy(arr).to(self.device)
 
-    @torch.no_grad()
+    @_no_grad()
     def _update_target(self, tau: float = 0.02) -> None:
         for p_tgt, p in zip(self.target_net.parameters(), self.net.parameters()):
             p_tgt.data.mul_(1.0 - tau).add_(p.data, alpha=tau)
 
-    @torch.no_grad()
+    @_no_grad()
     def encode(self, obs: np.ndarray) -> np.ndarray:
         self.net.eval()
         z = self.net.encode(self._norm_obs(obs))
         return z.cpu().numpy()
 
-    @torch.no_grad()
+    @_no_grad()
     def predict_next(
         self, z: np.ndarray, act: np.ndarray, context: Optional[np.ndarray] = None
     ) -> Tuple[np.ndarray, np.ndarray]:
@@ -602,7 +602,7 @@ class TDMPC2WorldModel:
         r_pred = self.net.predict_reward(zt, at, ct)
         return z_next.cpu().numpy(), r_pred.cpu().numpy()
 
-    @torch.no_grad()
+    @_no_grad()
     def predict_tactile(
         self, obs: np.ndarray, act: np.ndarray, context: Optional[np.ndarray] = None
     ) -> np.ndarray:
@@ -616,7 +616,7 @@ class TDMPC2WorldModel:
         )
         return self.net.predict_tactile(z, at, ct).cpu().numpy()
 
-    @torch.no_grad()
+    @_no_grad()
     def infer_context(
         self,
         next_obs: np.ndarray,
@@ -635,7 +635,7 @@ class TDMPC2WorldModel:
         c = self.net.encode_context(no_t, a_t, r_t, tac_t)
         return c.cpu().numpy().astype(np.float32)
 
-    @torch.no_grad()
+    @_no_grad()
     def predict_physics(self, context: np.ndarray) -> Dict[str, float]:
         """Decode latent context `c` into interpretable physical mismatch estimates."""
         self.net.eval()
@@ -698,7 +698,7 @@ class TDMPC2WorldModel:
             opt.step()
         return torch.tanh(c_raw).detach().cpu().numpy().astype(np.float32)
 
-    @torch.no_grad()
+    @_no_grad()
     def act_prior(
         self, obs: np.ndarray, context: Optional[np.ndarray] = None, deterministic: bool = True
     ) -> np.ndarray:
@@ -1020,6 +1020,7 @@ class TDMPC2Planner:
         self.terminal_q_weight = float(terminal_q_weight)
         self.trust_radius = float(trust_radius)
         self.seed = int(seed)
+        self._gen = torch.Generator(device="cpu").manual_seed(self.seed)
         self.mean_plan = np.zeros((self.horizon, self.wm.act_dim), dtype=np.float32)
         self.anchor = np.zeros(self.wm.act_dim, dtype=np.float32)
         self.context = np.zeros(self.wm.context_dim, dtype=np.float32)
@@ -1066,7 +1067,7 @@ class TDMPC2Planner:
             self.context = ((1.0 - blend) * self.context + blend * c_new).astype(np.float32)
         return self.context
 
-    @torch.no_grad()
+    @_no_grad()
     def plan(self, obs: np.ndarray) -> np.ndarray:
         """Run context-conditioned multi-iteration TD-MPC2 MPPI in latent space."""
         dev = self.wm.device
@@ -1105,7 +1106,7 @@ class TDMPC2Planner:
             pi_actions = torch.clamp(pi_actions, lo_t, hi_t)
 
         for _ in range(self.num_iters):
-            noise = torch.randn((n_gauss, H, A), device=dev) * std.unsqueeze(0)
+            noise = torch.randn((n_gauss, H, A), generator=self._gen, device="cpu").to(dev) * std.unsqueeze(0)
             gauss_cands = torch.clamp(mean.unsqueeze(0) + noise, lo_t, hi_t)
             gauss_cands[0] = anchor_t.unsqueeze(0).expand(H, A)  # calibrated hardware equilibrium anchor
             if n_gauss > 1:

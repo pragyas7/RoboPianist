@@ -543,11 +543,11 @@ def step_arm_control(
         act = arm._active[f]
         if act is not None and act.down_at is None and t >= act.press_at and not act.is_fast:
             v_norm = float(np.clip((act.note.velocity - 20.0) / 107.0, 0.0, 1.0))
-            scale = 0.40 + 0.85 * v_norm
+            scale = (0.36 + 0.68 * v_norm) if act.is_black else (0.34 + 0.58 * v_norm)
             step_f = MAX_JOINT_SPEED * scale * dt
         elif act is not None and act.down_at is None and t >= act.press_at:
             v_norm = float(np.clip((act.note.velocity - 20.0) / 107.0, 0.0, 1.0))
-            step_f = MAX_JOINT_SPEED * (1.20 + 0.45 * v_norm) * dt
+            step_f = MAX_JOINT_SPEED * (0.48 + 0.66 * v_norm) * dt
         elif arm._releasing[f]:
             step_f = MAX_JOINT_SPEED * 1.65 * dt
         elif arm._flip_stage[f] is not None:
@@ -568,9 +568,12 @@ def step_arm_control(
             and abs(arm._release_j4[f]) <= 0.14
         )
         v_gain = 1.0
-        if striking and act is not None and not act.is_fast:
+        if striking and act is not None:
             v_norm = float(np.clip((act.note.velocity - 20.0) / 107.0, 0.0, 1.0))
-            v_gain = 0.78 + 0.46 * v_norm
+            if act.is_fast:
+                v_gain = 0.72 + 0.56 * v_norm
+            else:
+                v_gain = 0.72 + 0.52 * v_norm
         for aid in arm._flex_acts[f]:
             base_kp = arm._base_flex_kp[aid]
             base_kv = arm._base_flex_kv[aid]

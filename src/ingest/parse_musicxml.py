@@ -474,7 +474,7 @@ def extract_note_table(score: m21.stream.Score) -> List[NoteInfo]:
                 steps_before = g_total - g_idx
                 # Play grace notes sequentially 50ms apart leading cleanly into the beat
                 onset_sec = max(0.0, onset_sec - steps_before * 0.050)
-                grace_onset_ql = onset - steps_before * 0.040
+                grace_onset_ql = max(0.0, onset - steps_before * 0.040)
                 dur_ql_eff = 0.035
                 end_ql = grace_onset_ql + dur_ql_eff
                 end_sec = onset_sec + 0.055
@@ -718,7 +718,7 @@ if __name__ == "__main__":
     parser.add_argument("--print_k", type=int, default=20, help="Print first k events")
     args = parser.parse_args()
 
-    score = m21.converter.parse(args.infile)
+    score = parse_score(args.infile)
     note_table = extract_note_table(score)
     events = notes_to_events(note_table)
 

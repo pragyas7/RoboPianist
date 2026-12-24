@@ -16,7 +16,26 @@ def _assert_pressed(result, pitches):
 
 
 def test_one_note():
-    events = load_events("data/processed/test_one_note.json")
+    events = [{
+        "onset_sec": 1.0,
+        "staff": 1,
+        "pitches": [60],
+        "fingering": [3],
+        "notes": [{"pitch_midi": 60, "velocity": 64, "duration_sec": 0.20}],
+        "contacts": [{
+            "pitch": 60,
+            "finger": 3,
+            "staff": 1,
+            "onset_sec": 1.0,
+            "velocity": 64,
+            "key_center": [0.636, -0.1, 0.0],
+            "is_black": False,
+            "pretouch_start_sec": 0.85,
+            "strike_time_sec": 1.0,
+            "hold_end_sec": 1.2,
+            "release_end_sec": 1.4,
+        }],
+    }]
     result = HandPlayer().play(events)
     print(result.summary())
     _assert_pressed(result, [60])

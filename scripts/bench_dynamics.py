@@ -24,7 +24,7 @@ import numpy as np
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
-from scripts.benchmark_ladder import CONSERVATORY_SUITE, prepare_entry_events
+from scripts.benchmark_ladder import CONSERVATORY_SUITE, extract_entry_pedal_intervals, prepare_entry_events
 from src.control.gantry_planner import plan_sustain_pedal_schedule
 from src.control.player import HandPlayer
 from src.eval.metrics import compute_dynamics_metrics
@@ -115,9 +115,12 @@ def run_repertoire_dynamics(json_out: str = "outputs/dynamics_bench.json") -> Di
     for idx in REPERTOIRE_INDICES:
         entry = CONSERVATORY_SUITE[idx]
         ev, hands = prepare_entry_events(entry, full=False)
-        res = player.play(ev, viewer=False, hands=hands)
+        explicit_pedal = extract_entry_pedal_intervals(entry, full=False)
+        res = player.play(ev, viewer=False, hands=hands, pedal_intervals=explicit_pedal)
         planned = [(float(n.onset), int(n.pitch), int(n.velocity)) for n in res.intended]
-        ref_ped = plan_sustain_pedal_schedule(ev, res.intended, res.duration)
+        ref_ped = plan_sustain_pedal_schedule(
+            ev, res.intended, res.duration, explicit_pedal=explicit_pedal
+        )
         dm = compute_dynamics_metrics(
             planned,
             res.strike_events,

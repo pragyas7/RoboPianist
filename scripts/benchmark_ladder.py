@@ -33,7 +33,7 @@ from scripts.confirm_play import _match, _planned_notes
 from src.control.player import HandPlayer
 from src.eval.metrics import compute_robopianist_f1
 from src.fingering.dp_solver import DPSolver, expand_rolled_chords, redistribute_two_staff_chords
-from src.ingest.parse_musicxml import extract_note_table, notes_to_events, parse_score
+from src.ingest.parse_musicxml import extract_note_table, extract_pedal_marks, notes_to_events, parse_score
 
 
 @dataclass
@@ -86,7 +86,12 @@ LEGACY_SUITE: List[LadderEntry] = [
 LADDER = LEGACY_SUITE
 
 
-def prepare_entry_events(entry: LadderEntry, full: bool = False) -> Tuple[List[dict], str]:
+def prepare_entry_events(
+    entry: LadderEntry,
+    full: bool = False,
+    neural_scorer=None,
+    neural_weight: float = 0.85,
+) -> Tuple[List[dict], str]:
     score = parse_score(entry.score_path)
     events = [vars(e) for e in notes_to_events(extract_note_table(score))]
 
@@ -105,8 +110,8 @@ def prepare_entry_events(entry: LadderEntry, full: bool = False) -> Tuple[List[d
         rh = expand_rolled_chords(rh, "right")
         lh = expand_rolled_chords(lh, "left")
 
-    rh_f = DPSolver("right").solve(rh) if rh else []
-    lh_f = DPSolver("left").solve(lh) if lh else []
+    rh_f = DPSolver("right", neural_scorer=neural_scorer, neural_weight=neural_weight).solve(rh) if rh else []
+    lh_f = DPSolver("left", neural_scorer=neural_scorer, neural_weight=neural_weight).solve(lh) if lh else []
     for e, f in zip(rh, rh_f):
         e["fingering"] = f
     for e, f in zip(lh, lh_f):
@@ -121,15 +126,51 @@ def prepare_entry_events(entry: LadderEntry, full: bool = False) -> Tuple[List[d
     return all_ev, hands
 
 
+def extract_entry_pedal_intervals(
+    entry: LadderEntry, full: bool = False
+) -> Optional[List[Tuple[float, float]]]:
+    """Extract explicit MusicXML `<pedal>` intervals aligned to `prepare_entry_events()`."""
+    score = parse_score(entry.score_path)
+    pedals = extract_pedal_marks(score, musicxml_path=entry.score_path)
+    if not pedals:
+        return None
+    if not full and entry.window is not None:
+        events = [vars(e) for e in notes_to_events(extract_note_table(score))]
+        t_lo, t_hi = entry.window
+        win_ev = [e for e in events if t_lo <= e["onset_sec"] <= t_hi]
+        if not win_ev:
+            return None
+        t0 = min(e["onset_sec"] for e in win_ev)
+        shift = t0 - 0.35
+        t_max = max(e["onset_sec"] for e in win_ev) - shift + 1.0
+        shifted: List[Tuple[float, float]] = []
+        for a, b in pedals:
+            if b < t_lo or a > t_hi:
+                continue
+            sa = max(0.0, a - shift)
+            sb = min(t_max, b - shift)
+            if sb - sa >= 0.04:
+                shifted.append((round(sa, 4), round(sb, 4)))
+        return shifted or None
+    return pedals
+
+
 def run_entry(
     entry: LadderEntry,
     full: bool = False,
     model_path: Optional[str] = None,
+    neural_scorer=None,
+    neural_weight: float = 0.85,
 ) -> dict:
     t_wall = time.perf_counter()
-    all_ev, hands = prepare_entry_events(entry, full=full)
+    all_ev, hands = prepare_entry_events(
+        entry, full=full, neural_scorer=neural_scorer, neural_weight=neural_weight
+    )
+    explicit_pedal = extract_entry_pedal_intervals(entry, full=full)
 
-    res = HandPlayer(model_path=model_path).play(all_ev, viewer=False, hands=hands)
+    res = HandPlayer(model_path=model_path).play(
+        all_ev, viewer=False, hands=hands, pedal_intervals=explicit_pedal
+    )
     planned, omitted = _planned_notes(all_ev, hands=hands)
     matched, missed, extra = _match(planned, res.strikes)
     lats = sorted((w - n.onset) for n, w in matched)
@@ -144,8 +185,16 @@ def run_entry(
         fps=20.0,
         onset_tol=0.050,
     )
+    if explicit_pedal:
+        from src.audio.piano_synth import _pedal_release_time
+
+        ped_ref_tuples = [
+            (p, o, _pedal_release_time(r, explicit_pedal)) for p, o, r in planned_tuples
+        ]
+    else:
+        ped_ref_tuples = planned_tuples
     f1_cc64 = compute_robopianist_f1(
-        planned_tuples,
+        ped_ref_tuples,
         res.sounding_roll_20hz if res.sounding_roll_20hz is not None else res.key_roll_20hz,
         res.strikes,
         fps=20.0,
@@ -192,8 +241,16 @@ def main() -> None:
     parser.add_argument("--full", action="store_true", help="Run entire pieces instead of excerpts.")
     parser.add_argument("--tier", choices=("1", "2", "3", "all"), default="all")
     parser.add_argument("--model", default=None, help="Optional MuJoCo scene XML (e.g. assets/scene_shadow_hinged.xml).")
+    parser.add_argument("--neural-model", default=None, help="Optional Z2 NeuralTransitionScorer checkpoint (.pt/.npz).")
+    parser.add_argument("--neural-weight", type=float, default=0.85)
     parser.add_argument("--json-out", default=None, help="Optional path to save machine-readable JSON results.")
     args = parser.parse_args()
+
+    scorer = None
+    if args.neural_model:
+        from src.fingering.neural_scorer import NeuralTransitionScorer
+
+        scorer = NeuralTransitionScorer.load(args.neural_model)
 
     suite = CONSERVATORY_SUITE if args.suite == "conservatory" else LEGACY_SUITE
     selected = [e for e in suite if args.tier == "all" or e.tier == f"Tier {args.tier}"]
@@ -208,7 +265,13 @@ def main() -> None:
         if not os.path.exists(entry.score_path):
             print(f"| {entry.tier} | {entry.title} | MISSING | - | - | - | - | - | - | - |")
             continue
-        r = run_entry(entry, full=args.full, model_path=args.model)
+        r = run_entry(
+            entry,
+            full=args.full,
+            model_path=args.model,
+            neural_scorer=scorer,
+            neural_weight=args.neural_weight,
+        )
         results.append(r)
         totals[0] += r["matched"]
         totals[1] += r["planned"]

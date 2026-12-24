@@ -17,7 +17,7 @@ class ResidualMLPPolicy:
 
     def __init__(
         self,
-        obs_dim: int = 110,
+        obs_dim: int = 134,
         act_dim: int = 16,
         hidden_dim: int = 64,
         seed: int = 0,
@@ -42,7 +42,9 @@ class ResidualMLPPolicy:
         return np.concatenate([self.w1.ravel(), self.b1.ravel(), self.w2.ravel(), self.b2.ravel()])
 
     def set_params(self, flat: np.ndarray) -> None:
-        flat = np.asarray(flat, dtype=np.float32)
+        flat = np.asarray(flat, dtype=np.float32).ravel()
+        if flat.size != self.num_params:
+            raise ValueError(f"Expected {self.num_params} params, got {flat.size}")
         i0 = self.w1.size
         i1 = i0 + self.b1.size
         i2 = i1 + self.w2.size

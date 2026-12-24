@@ -29,8 +29,8 @@ import numpy as np
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from src.fingering.dp_solver import DPSolver, expand_rolled_chords, redistribute_two_staff_chords
-from src.ingest.parse_musicxml import extract_note_table, notes_to_events
-from src.rl.env import BimanualPianoResidualEnv
+from src.ingest.parse_musicxml import extract_note_table, notes_to_events, parse_score
+from src.rl.env import BimanualPianoResidualEnv, _HAS_GYM
 from src.rl.policy import ResidualMLPPolicy, evaluate_policy
 
 
@@ -39,7 +39,7 @@ def build_excerpt_events(
     window: Tuple[float, float],
     roll_chords: bool = True,
 ) -> List[dict]:
-    score = m21.converter.parse(mxl_path)
+    score = parse_score(mxl_path)
     evs = [vars(e) for e in notes_to_events(extract_note_table(score))]
     t_lo, t_hi = window
     evs = [e for e in evs if t_lo <= e["onset_sec"] <= t_hi]
@@ -196,6 +196,10 @@ def main() -> None:
 
     events = build_excerpt_events(args.mxl, (args.window[0], args.window[1]))
     if args.backend == "sb3":
+        if not _HAS_GYM:
+            raise SystemExit(
+                "gymnasium is required for `--backend sb3`. Install `pip install -e '.[rl]'`."
+            )
         try:
             from stable_baselines3 import PPO
         except ImportError as exc:

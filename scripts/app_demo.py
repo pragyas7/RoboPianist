@@ -62,6 +62,9 @@ def run_concert_demo(
     score_path: str,
     hands: str = "both",
     dual_arm: bool = False,
+    hinged: bool = False,
+    policy: str = "nominal",
+    neural_fingering: bool = False,
     max_seconds: float = 10.0,
     fps: int = 24,
     width: int = 800,
@@ -78,6 +81,10 @@ def run_concert_demo(
     safe_stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", os.path.splitext(os.path.basename(score_path))[0])[:36]
     out_video = os.path.join(target_dir, f"{safe_stem}_{run_id}.mp4")
 
+    nf_path = "outputs/neural_fingering.pt" if (neural_fingering and os.path.exists("outputs/neural_fingering.pt")) else None
+    flow_path = "outputs/flow_mirror_v2.pt" if (policy == "flow" and os.path.exists("outputs/flow_mirror_v2.pt")) else None
+    eff_policy = "flow" if flow_path else "nominal"
+
     t0 = time.perf_counter()
     res = render_plan_video(
         score_path,
@@ -88,7 +95,11 @@ def run_concert_demo(
         height=int(height),
         max_seconds=float(max_seconds) if max_seconds and max_seconds > 0 else None,
         dual_arm=bool(dual_arm),
+        hinged=bool(hinged),
         compute_metrics=True,
+        neural_model=nf_path,
+        policy=eff_policy,
+        policy_path=flow_path,
     )
     wall = round(time.perf_counter() - t0, 2)
     metrics = dict(res.get("metrics") or {})
@@ -196,6 +207,14 @@ def _render_html_page(examples: List[Dict[str, str]]) -> str:
           <input id="dual_arm" type="checkbox"/>
           <span>Use True 62-DOF Dual 7-DOF Arm + Shadow Hand Robot</span>
         </label>
+        <label class="check">
+          <input id="hinged" type="checkbox"/>
+          <span>Back-Pivoted Hinged Piano Keys</span>
+        </label>
+        <label class="check">
+          <input id="use_flow" type="checkbox"/>
+          <span>Use Z2 Flow Transformer v2 Policy (if checkpoint present)</span>
+        </label>
 
         <button id="runBtn" onclick="runDemo()">Perform in MuJoCo &amp; Render Video</button>
         <div id="status" class="status">Ready.</div>
@@ -218,6 +237,8 @@ async function runDemo() {{
   const hands = document.getElementById('hands').value;
   const maxSeconds = document.getElementById('max_seconds').value;
   const dualArm = document.getElementById('dual_arm').checked;
+  const hinged = document.getElementById('hinged').checked;
+  const policy = document.getElementById('use_flow').checked ? 'flow' : 'nominal';
 
   btn.disabled = true;
   status.textContent = 'Planning fingering, simulating MuJoCo physics & rendering video...';
@@ -228,7 +249,8 @@ async function runDemo() {{
       const f = fileEl.files[0];
       const buf = await f.arrayBuffer();
       const qs = new URLSearchParams({{
-        filename: f.name, hands, max_seconds: maxSeconds, dual_arm: dualArm ? '1' : '0'
+        filename: f.name, hands, max_seconds: maxSeconds,
+        dual_arm: dualArm ? '1' : '0', hinged: hinged ? '1' : '0', policy
       }});
       resp = await fetch('/api/run_upload?' + qs.toString(), {{
         method: 'POST',
@@ -240,7 +262,8 @@ async function runDemo() {{
         method: 'POST',
         headers: {{ 'Content-Type': 'application/json' }},
         body: JSON.stringify({{
-          path: examplePath, hands, max_seconds: parseFloat(maxSeconds), dual_arm: dualArm
+          path: examplePath, hands, max_seconds: parseFloat(maxSeconds),
+          dual_arm: dualArm, hinged, policy
         }})
       }});
     }}
@@ -342,6 +365,8 @@ def launch_http_demo(host: str = "127.0.0.1", port: int = 7860, out_dir: str = "
                         score_path,
                         hands=str(req.get("hands", "both")),
                         dual_arm=bool(req.get("dual_arm", False)),
+                        hinged=bool(req.get("hinged", False)),
+                        policy=str(req.get("policy", "nominal")),
                         max_seconds=float(req.get("max_seconds", 10.0)),
                         out_dir=abs_out,
                     )
@@ -354,6 +379,8 @@ def launch_http_demo(host: str = "127.0.0.1", port: int = 7860, out_dir: str = "
                         return
                     hands = (qs.get("hands") or ["both"])[0]
                     dual_arm = (qs.get("dual_arm") or ["0"])[0] == "1"
+                    hinged = (qs.get("hinged") or ["0"])[0] == "1"
+                    policy = (qs.get("policy") or ["nominal"])[0]
                     max_sec = float((qs.get("max_seconds") or ["10"])[0])
                     with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
                         tf.write(body)
@@ -363,6 +390,8 @@ def launch_http_demo(host: str = "127.0.0.1", port: int = 7860, out_dir: str = "
                             tmp_score,
                             hands=hands,
                             dual_arm=dual_arm,
+                            hinged=hinged,
+                            policy=policy,
                             max_seconds=max_sec,
                             out_dir=abs_out,
                         )

@@ -5,7 +5,7 @@ Subcommands:
     play     Play a plan JSON in MuJoCo (interactive viewer or headless)
     confirm  Verify key-by-key accuracy and render score/played stereo WAVs
     render   Render offscreen 3D Shadow Hand video with live 88-key HUD + concert grand WAV
-    bench    Run the 11-piece progressive virtuoso benchmark ladder
+    bench    Run the 16-piece Conservatory + Official RoboPianist benchmark ladder
     eval     Run quantitative fingering evaluation (built-in pedagogy suite + optional PIG dataset)
 
 Usage:
@@ -30,14 +30,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_plan = sub.add_parser("plan", help="Parse MusicXML and generate an annotated bimanual plan JSON.")
-    p_plan.add_argument("infile", help="Input .mxl / .musicxml score path")
+    p_plan = sub.add_parser("plan", help="Parse MusicXML/MIDI and generate an annotated bimanual plan JSON.")
+    p_plan.add_argument("infile", help="Input .mxl / .musicxml / .mid score path")
     p_plan.add_argument("--out", required=True, help="Output plan JSON path")
     p_plan.add_argument("--roll-chords", action="store_true", help="Roll wide chords & explicit arpeggios.")
+    p_plan.add_argument("--neural-model", default=None, help="Optional Z2 NeuralTransitionScorer checkpoint.")
+    p_plan.add_argument("--neural-weight", type=float, default=0.85)
 
     p_play = sub.add_parser("play", help="Play a plan JSON in MuJoCo.")
     p_play.add_argument("plan", help="Input plan JSON path")
     p_play.add_argument("--hands", choices=("right", "left", "both"), default="both")
+    p_play.add_argument("--policy", choices=("nominal", "flow"), default="nominal")
+    p_play.add_argument("--policy-path", default="outputs/flow_mirror_v2.pt")
+    p_play.add_argument("--dual-arm", action="store_true")
+    p_play.add_argument("--hinged", action="store_true")
     p_play.add_argument("--no-viewer", action="store_true", help="Run headless without opening MuJoCo viewer.")
 
     p_conf = sub.add_parser("confirm", help="Confirm key-by-key accuracy and export score/played WAVs.")
@@ -53,6 +59,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--height", type=int, default=540)
     p_ren.add_argument("--max-seconds", type=float, default=None)
     p_ren.add_argument("--dual-arm", action="store_true", help="Render on true 62-DOF dual 7-DOF arms + Shadow Hands.")
+    p_ren.add_argument("--hinged", action="store_true", help="Use back-pivoted hinged piano keys scene.")
+    p_ren.add_argument("--neural-model", default=None, help="Optional Z2 NeuralTransitionScorer checkpoint.")
+    p_ren.add_argument("--neural-weight", type=float, default=0.85)
+    p_ren.add_argument("--policy", choices=("nominal", "flow"), default="nominal")
+    p_ren.add_argument("--policy-path", default=None, help="Flow checkpoint path when --policy flow.")
 
     p_da = sub.add_parser("dual-arm", help="Benchmark full concert pieces on the true 62-DOF dual-arm robot.")
     p_da.add_argument("--json-out", default="outputs/dual_arm_bench.json")
@@ -68,13 +79,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_tel.add_argument("--keyboard", action="store_true", help="Interactive QWERTY piano mode.")
     p_tel.add_argument("--split", type=int, default=60)
     p_tel.add_argument("--max-seconds", type=float, default=12.0)
+    p_tel.add_argument("--viewer", action="store_true", help="Open interactive MuJoCo viewer (use mjpython on macOS).")
     p_tel.add_argument("--realtime", action="store_true")
 
     p_bench = sub.add_parser("bench", help="Run the progressive RoboPianist benchmark ladder with 20Hz F1.")
     p_bench.add_argument("--suite", choices=("conservatory", "legacy"), default="conservatory")
     p_bench.add_argument("--tier", choices=("1", "2", "3", "all"), default="all")
     p_bench.add_argument("--full", action="store_true", help="Run full-length pieces instead of excerpts.")
+    p_bench.add_argument("--model", default=None, help="Optional MuJoCo scene XML (e.g. assets/scene_shadow_hinged.xml).")
+    p_bench.add_argument("--neural-model", default=None, help="Optional Z2 NeuralTransitionScorer checkpoint.")
+    p_bench.add_argument("--neural-weight", type=float, default=0.85)
     p_bench.add_argument("--json-out", default=None, help="Optional JSON output path.")
+
+    p_bfull = sub.add_parser("bench-full", help="Run full-length (--full) concert marathon stress tests.")
+    p_bfull.add_argument("--json-out", default="outputs/full_length_bench.json")
 
     p_eval = sub.add_parser("eval", help="Run quantitative fingering accuracy evaluation (pedagogy, MusicXML & PIG v1.2).")
     p_eval.add_argument("--pig-dir", default=None, help="Optional directory of Nakamura PIG v1.2 dataset .txt files.")
@@ -95,8 +113,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_train = sub.add_parser("train-rl", help="Train a residual RL policy on BimanualPianoResidualEnv.")
     p_train.add_argument("--mxl", default="data/raw/chopin-etude-op10-no12-in-c-minor-revolutionary.mxl")
     p_train.add_argument("--window", nargs=2, type=float, default=[8.8, 10.8])
+    p_train.add_argument("--hands", choices=("right", "left", "both"), default="both")
     p_train.add_argument("--iters", type=int, default=6)
     p_train.add_argument("--pop", type=int, default=4)
+    p_train.add_argument("--sigma", type=float, default=0.04)
+    p_train.add_argument("--lr", type=float, default=0.015)
+    p_train.add_argument("--no-dr", action="store_true", help="Disable physics domain randomization.")
+    p_train.add_argument("--backend", choices=("es", "sb3"), default="es")
     p_train.add_argument("--out", default="outputs/residual_policy.npz")
 
     p_tune = sub.add_parser("tune-dp", help="Optimize Viterbi DP fingering cost weights.")
@@ -142,10 +165,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_flow.add_argument("--dagger-epochs", type=int, default=12)
     p_flow.add_argument("--dropout", type=float, default=0.0)
     p_flow.add_argument("--obs-noise", type=float, default=0.02)
+    p_flow.add_argument("--batch-size", type=int, default=None)
+    p_flow.add_argument("--lr", type=float, default=None)
+    p_flow.add_argument("--device", default=None)
+    p_flow.add_argument("--no-ensemble", action="store_true")
+    p_flow.add_argument("--keep-proprio", action="store_true")
+    p_flow.add_argument("--eval-only", action="store_true")
+    p_flow.add_argument("--checkpoint", default=None)
+    p_flow.add_argument("--hinged", action="store_true")
+    p_flow.add_argument("--dual-arm", action="store_true")
     p_flow.add_argument("--holdout", default=None)
     p_flow.add_argument("--out", default=None)
 
     p_wm = sub.add_parser("bench-wm", help="Benchmark Base vs Model-Free RL vs Tactile-Context TD-MPC2.")
+    p_wm.add_argument("--mxl", default=None)
+    p_wm.add_argument("--window", nargs=2, type=float, default=None)
+    p_wm.add_argument("--stiff", type=float, default=None)
+    p_wm.add_argument("--gain", type=float, default=None)
+    p_wm.add_argument("--damp", type=float, default=None)
+    p_wm.add_argument("--drift", type=float, default=None)
+    p_wm.add_argument("--device", default=None)
     p_wm.add_argument("--rollouts", type=int, default=6)
     p_wm.add_argument("--backend", choices=("torch", "numpy"), default=None)
     p_wm.add_argument("--multi-piece", action="store_true", help="Pretrain Tactile TD-MPC2 across multi-piece domain randomization.")
@@ -163,14 +202,37 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "plan":
         from scripts.run_pipeline import run as run_pipeline
 
-        run_pipeline(args.infile, args.out, roll_chords=args.roll_chords)
+        run_pipeline(
+            args.infile,
+            args.out,
+            roll_chords=args.roll_chords,
+            neural_model=args.neural_model,
+            neural_weight=args.neural_weight,
+        )
         return 0
 
     if args.command == "play":
         from src.control.player import HandPlayer, load_events
 
         events = load_events(args.plan)
-        res = HandPlayer().play(events, viewer=not args.no_viewer, hands=args.hands)
+        if args.policy == "flow":
+            from scripts.train_flow_generalist import play_with_flow_policy
+
+            res = play_with_flow_policy(
+                events,
+                args.policy_path,
+                hands=args.hands,
+                dual_arm=args.dual_arm,
+                hinged=args.hinged,
+                viewer=not args.no_viewer,
+            )
+        elif args.dual_arm:
+            from src.control.dual_arm_ik import DualArmConcertPlayer
+
+            res = DualArmConcertPlayer(hinged=args.hinged).play(events, hands=args.hands).play
+        else:
+            model_path = "assets/scene_shadow_hinged.xml" if args.hinged else None
+            res = HandPlayer(model_path=model_path).play(events, viewer=not args.no_viewer, hands=args.hands)
         print(
             f"Played {res.duration:.2f}s | strikes={len(res.strikes)} | "
             f"strays={len(res.strays)} | hand_collisions={res.hand_collisions} | "
@@ -195,6 +257,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             height=args.height,
             max_seconds=args.max_seconds,
             dual_arm=args.dual_arm,
+            hinged=args.hinged,
+            neural_model=args.neural_model,
+            neural_weight=args.neural_weight,
+            policy=args.policy,
+            policy_path=args.policy_path,
         )
         return 0
 
@@ -220,6 +287,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             tel_argv.extend(["--midi-port", args.midi_port])
         if args.keyboard:
             tel_argv.append("--keyboard")
+        if args.viewer:
+            tel_argv.append("--viewer")
         if args.realtime:
             tel_argv.append("--realtime")
         teleop_main(tel_argv)
@@ -231,10 +300,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         bench_argv = ["--suite", args.suite, "--tier", args.tier]
         if args.full:
             bench_argv.append("--full")
+        if args.model:
+            bench_argv.extend(["--model", args.model])
+        if args.neural_model:
+            bench_argv.extend(["--neural-model", args.neural_model, "--neural-weight", str(args.neural_weight)])
         if args.json_out:
             bench_argv.extend(["--json-out", args.json_out])
         sys.argv = ["benchmark_ladder.py"] + bench_argv
         bench_main()
+        return 0
+
+    if args.command == "bench-full":
+        from scripts.bench_full_length import main as bfull_main
+
+        sys.argv = ["bench_full_length.py", "--json-out", args.json_out]
+        bfull_main()
         return 0
 
     if args.command == "eval":
@@ -273,10 +353,24 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "train-rl":
-        from scripts.train_residual_rl import build_excerpt_events, train_es
+        from scripts.train_residual_rl import main as rl_main
 
-        evs = build_excerpt_events(args.mxl, (args.window[0], args.window[1]))
-        train_es(evs, iters=args.iters, pop_size=args.pop, out_path=args.out)
+        rl_argv = [
+            "train_residual_rl.py",
+            "--mxl", args.mxl,
+            "--window", str(args.window[0]), str(args.window[1]),
+            "--hands", args.hands,
+            "--iters", str(args.iters),
+            "--pop", str(args.pop),
+            "--sigma", str(args.sigma),
+            "--lr", str(args.lr),
+            "--backend", args.backend,
+            "--out", args.out,
+        ]
+        if args.no_dr:
+            rl_argv.append("--no-dr")
+        sys.argv = rl_argv
+        rl_main()
         return 0
 
     if args.command == "tune-dp":
@@ -354,6 +448,24 @@ def main(argv: Optional[List[str]] = None) -> int:
         ]
         if args.backend:
             flow_argv.extend(["--backend", args.backend])
+        if args.batch_size is not None:
+            flow_argv.extend(["--batch-size", str(args.batch_size)])
+        if args.lr is not None:
+            flow_argv.extend(["--lr", str(args.lr)])
+        if args.device:
+            flow_argv.extend(["--device", args.device])
+        if args.no_ensemble:
+            flow_argv.append("--no-ensemble")
+        if args.keep_proprio:
+            flow_argv.append("--keep-proprio")
+        if args.eval_only:
+            flow_argv.append("--eval-only")
+        if args.checkpoint:
+            flow_argv.extend(["--checkpoint", args.checkpoint])
+        if args.hinged:
+            flow_argv.append("--hinged")
+        if args.dual_arm:
+            flow_argv.append("--dual-arm")
         if args.holdout:
             flow_argv.extend(["--holdout", args.holdout])
         if args.out:
@@ -371,6 +483,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             "--out", args.out,
             "--json-out", args.json_out,
         ]
+        if args.mxl:
+            wm_argv.extend(["--mxl", args.mxl])
+        if args.window is not None:
+            wm_argv.extend(["--window", str(args.window[0]), str(args.window[1])])
+        if args.stiff is not None:
+            wm_argv.extend(["--stiff", str(args.stiff)])
+        if args.gain is not None:
+            wm_argv.extend(["--gain", str(args.gain)])
+        if args.damp is not None:
+            wm_argv.extend(["--damp", str(args.damp)])
+        if args.drift is not None:
+            wm_argv.extend(["--drift", str(args.drift)])
+        if args.device:
+            wm_argv.extend(["--device", args.device])
         if args.backend:
             wm_argv.extend(["--backend", args.backend])
         if args.multi_piece:

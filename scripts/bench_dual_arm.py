@@ -21,7 +21,7 @@ from typing import List, Tuple
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
-from scripts.benchmark_ladder import CONSERVATORY_SUITE, prepare_entry_events
+from scripts.benchmark_ladder import CONSERVATORY_SUITE, extract_entry_pedal_intervals, prepare_entry_events
 from scripts.confirm_play import _match, _planned_notes
 from src.control.dual_arm_ik import DualArmConcertPlayer
 from src.eval.metrics import compute_robopianist_f1
@@ -64,8 +64,9 @@ def run_dual_arm_benchmark(
     for idx, full in pieces_spec:
         entry = CONSERVATORY_SUITE[idx]
         ev, hands = prepare_entry_events(entry, full=full)
+        explicit_pedal = extract_entry_pedal_intervals(entry, full=full)
         t0 = time.perf_counter()
-        res = player.play(ev, hands=hands)
+        res = player.play(ev, hands=hands, pedal_intervals=explicit_pedal)
         wall = time.perf_counter() - t0
 
         planned, _ = _planned_notes(ev, hands=hands)
@@ -78,9 +79,17 @@ def run_dual_arm_benchmark(
             fps=20.0,
             onset_tol=0.050,
         )
+        if explicit_pedal:
+            from src.audio.piano_synth import _pedal_release_time
+
+            ped_ref_triples = [
+                (p, o, _pedal_release_time(r, explicit_pedal)) for p, o, r in ref_triples
+            ]
+        else:
+            ped_ref_triples = ref_triples
         f1_ped = (
             compute_robopianist_f1(
-                ref_triples,
+                ped_ref_triples,
                 res.play.sounding_roll_20hz,
                 res.play.strikes,
                 fps=20.0,

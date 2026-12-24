@@ -50,7 +50,10 @@ from scripts.generate_dataset import (
     extract_teacher_obs,
     strip_proprio_mirror_obs,
 )
-from src.control.player import KEY_DOWN, HandPlayer, schedule_notes
+from src.control.dual_arm_ik import DualArmConcertPlayer
+from src.control.gantry_planner import estimate_sustain_pedal, plan_sustain_pedal_schedule
+from src.control.ik import TY_NOMINAL, TZ_HOVER
+from src.control.player import KEY_DOWN, HandPlayer, PlayResult, calibrate_physical_velocity, schedule_notes
 from src.eval.metrics import compute_robopianist_f1
 from src.rl.flow_policy import (
     HAS_TORCH,
@@ -78,6 +81,338 @@ def _command_world_action_direct(arm, act_world: np.ndarray) -> None:
     arm._command(gantry, joints)
 
 
+def play_with_flow_policy(
+    events: Sequence[dict],
+    policy_or_path: Union[ActionChunkFlowTransformer, str],
+    hands: str = "both",
+    dual_arm: bool = False,
+    hinged: bool = False,
+    viewer: bool = False,
+    sample_hz: float = 40.0,
+    ode_steps: int = 8,
+    exec_steps: int = 1,
+    temporal_ensemble: bool = True,
+    ensemble_k: float = 1.2,
+    on_step=None,
+    pedal_intervals: Optional[Sequence[Tuple[float, float]]] = None,
+    device: Optional[str] = None,
+) -> PlayResult:
+    """Execute any score end-to-end with a Z2 Mirror Flow Transformer on gantry or 62-DOF dual-arm."""
+    policy = (
+        ActionChunkFlowTransformer.load(policy_or_path, device=device)
+        if isinstance(policy_or_path, str)
+        else policy_or_path
+    )
+    meta = getattr(policy, "meta", {}) or {}
+    obs_version = str(meta.get("obs_version", "v2" if policy.obs_dim == OBS_DIM_MIRROR_V2 else "v1"))
+    drop_proprio = bool(meta.get("drop_proprio", obs_version != "v2" and policy.obs_dim < 160))
+    sample_hz = float(meta.get("sample_hz", sample_hz))
+
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    da_player: Optional[DualArmConcertPlayer] = None
+    if dual_arm:
+        da_player = DualArmConcertPlayer(hinged=hinged)
+        player = da_player.ref_player
+        sim_model = da_player.model
+        sim_data = da_player.data
+        key_q = da_player._key_q
+        key_dof = da_player._key_dof
+        key_scale = da_player._key_scale
+        sustain_qadr = da_player._sustain_qadr
+        sustain_aid = da_player._sustain_aid
+        rh_palm_gid = da_player._rh_palm_gid
+        lh_palm_gid = da_player._lh_palm_gid
+        arm_dofs = da_player.arm_ctrl.robot_dofs
+    else:
+        mpath = os.path.join(repo_root, "assets", "scene_shadow_hinged.xml") if hinged else None
+        player = HandPlayer(model_path=mpath)
+        sim_model = player.model
+        sim_data = player.data
+        key_q = player._key_q
+        key_dof = player._key_dof
+        key_scale = player._key_scale
+        sustain_qadr = player._sustain_qadr
+        sustain_aid = player._sustain_act_id
+        rh_palm_gid = player._rh_palm_gid
+        lh_palm_gid = player._lh_palm_gid
+        arm_dofs = player._arm_dofs
+
+    rh_notes = schedule_notes(events, staff=1)
+    lh_notes = schedule_notes(events, staff=2)
+    use_rh = bool(rh_notes) and hands in ("right", "both")
+    use_lh = bool(lh_notes) and hands in ("left", "both") and player.lh is not None
+    if not use_rh and not use_lh:
+        raise RuntimeError(f"No notes to play for hands={hands!r}")
+
+    mujoco.mj_resetData(player.model, player.data)
+    if da_player is not None:
+        da_player.arm_ctrl.reset()
+
+    durs: List[float] = []
+    active_arms = []
+    intended_flat = []
+    if use_rh:
+        fitted_rh, dr = player.rh.init_run(rh_notes)
+        rh_notes = [n for cl, _, _ in fitted_rh for n in cl]
+        intended_flat.extend(rh_notes)
+        player.rh.write_initial_state()
+        durs.append(dr)
+        active_arms.append(player.rh)
+    elif player.lh is not None:
+        park_tx = float(player.rh._joint_range[player.rh._gantry_map["tx"]][1])
+        player.rh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
+        player.rh._joints = player.rh._idle_joints()
+        player.rh.write_initial_state()
+
+    if use_lh and player.lh is not None:
+        fitted_lh, dl = player.lh.init_run(lh_notes)
+        lh_notes = [n for cl, _, _ in fitted_lh for n in cl]
+        intended_flat.extend(lh_notes)
+        player.lh.write_initial_state()
+        durs.append(dl)
+        active_arms.append(player.lh)
+    elif player.lh is not None:
+        park_tx = float(player.lh._joint_range[player.lh._gantry_map["tx"]][0])
+        player.lh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
+        player.lh._joints = player.lh._idle_joints()
+        player.lh.write_initial_state()
+
+    mujoco.mj_forward(player.model, player.data)
+
+    for arm in active_arms:
+        for aids in arm._flex_acts.values():
+            for aid in aids:
+                kp = arm._base_flex_kp[aid] * 1.95
+                kv = arm._base_flex_kv[aid] * 1.25
+                player.model.actuator_gainprm[aid, 0] = kp
+                player.model.actuator_biasprm[aid, 1] = -kp
+                player.model.actuator_biasprm[aid, 2] = -kv
+
+    prev_rh_w = np.zeros(3, dtype=float)
+    prev_lh_w = np.zeros(3, dtype=float)
+    if da_player is not None:
+        rh_w0 = player.rh._gantry + da_player.RH_GANTRY_TO_WRIST
+        lh_w0 = (
+            player.lh._gantry + da_player.LH_GANTRY_TO_WRIST
+            if player.lh is not None
+            else np.array([0.25, TY_NOMINAL + 0.213, TZ_HOVER], dtype=float)
+        )
+        da_player.arm_ctrl.warm_start_pose(rh_w0, lh_w0, track_orientation=True, iters=100)
+        for real_q, ref_q in da_player._hand_q_map:
+            sim_data.qpos[real_q] = player.data.qpos[ref_q]
+        da_player._sync_hand_gains_and_ctrl()
+        mujoco.mj_forward(sim_model, sim_data)
+        prev_rh_w = rh_w0.copy()
+        prev_lh_w = lh_w0.copy()
+
+    duration = max(durs) if durs else 1.0
+    dt = float(sim_model.opt.timestep)
+    ctrl_stride = max(1, int(round(1.0 / (sample_hz * dt))))
+    eval_stride = max(1, int(round(0.05 / dt)))
+    has_gravity = abs(float(sim_model.opt.gravity[2])) > 1e-6
+
+    used_events = [
+        e
+        for e in events
+        if (use_rh and int(e.get("staff", 1)) == 1) or (use_lh and int(e.get("staff", 1)) == 2)
+    ]
+    pedal_schedule = plan_sustain_pedal_schedule(
+        used_events, intended_flat, duration, explicit_pedal=pedal_intervals
+    )
+    ped_lead = 0.020
+
+    ctrl = MirroredBimanualController(
+        policy,
+        exec_steps=exec_steps,
+        ode_steps=ode_steps,
+        temporal_ensemble=temporal_ensemble,
+        ensemble_k=ensemble_k,
+    )
+
+    prev_rh = extract_hand_world_action(player.rh) if use_rh else None
+    curr_rh = prev_rh.copy() if prev_rh is not None else None
+    prev_lh = extract_hand_world_action(player.lh) if (use_lh and player.lh is not None) else None
+    curr_lh = prev_lh.copy() if prev_lh is not None else None
+
+    peaks = {midi: 0.0 for midi in key_q}
+    held_down = set()
+    sustain_latched = set()
+    strikes: List[Tuple[float, int]] = []
+    open_presses: Dict[int, Tuple[float, int, int]] = {}
+    strike_events: List[Tuple[float, int, int, float]] = []
+    phys_strike_events: List[Tuple[float, int, int, float]] = []
+    phys_pedal_intervals: List[Tuple[float, float]] = []
+    phys_ped_open: Optional[float] = None
+    key_roll_frames: List[np.ndarray] = []
+    sounding_roll_frames: List[np.ndarray] = []
+    pedal_roll_frames: List[bool] = []
+    hand_collisions = 0
+
+    obs_fn = extract_hand_mirror_v2_obs if obs_version == "v2" else extract_hand_mirror_obs
+    ctx_viewer = (
+        player._open_viewer(viewer) if (viewer and da_player is None) else player._open_viewer(False)
+    )
+    step = 0
+    t = 0.0
+    with ctx_viewer as view:
+        while t <= duration and (view is None or view.is_running()):
+            if da_player is not None:
+                da_player._sync_real_state_to_ref()
+            sub = step % ctrl_stride
+            if sub == 0:
+                obs_rh, ax_rh = (None, 0.0)
+                obs_lh, ax_lh = (None, 0.0)
+                if use_rh:
+                    obs_rh, ax_rh, _ = obs_fn(player, player.rh, rh_notes, player.lh, t)
+                    if obs_version != "v2" and drop_proprio:
+                        obs_rh = strip_proprio_mirror_obs(obs_rh)
+                if use_lh and player.lh is not None:
+                    obs_lh, ax_lh, _ = obs_fn(player, player.lh, lh_notes, player.rh, t)
+                    if obs_version != "v2" and drop_proprio:
+                        obs_lh = strip_proprio_mirror_obs(obs_lh)
+                act_rh, act_lh = ctrl.act_pair(obs_rh, ax_rh, obs_lh, ax_lh)
+                if act_rh is not None:
+                    prev_rh = curr_rh
+                    curr_rh = act_rh
+                if act_lh is not None:
+                    prev_lh = curr_lh
+                    curr_lh = act_lh
+
+            alpha = min(1.0, (sub + 1) / float(max(1, ctrl_stride // 2)))
+            cmd_rh = (1.0 - alpha) * prev_rh + alpha * curr_rh if (use_rh and prev_rh is not None and curr_rh is not None) else None
+            cmd_lh = (1.0 - alpha) * prev_lh + alpha * curr_lh if (use_lh and player.lh is not None and prev_lh is not None and curr_lh is not None) else None
+
+            if cmd_rh is not None:
+                _command_world_action_direct(player.rh, cmd_rh)
+            elif not use_rh:
+                player.rh._command(player.rh._gantry, player.rh._joints)
+            if cmd_lh is not None and player.lh is not None:
+                _command_world_action_direct(player.lh, cmd_lh)
+            elif player.lh is not None and not use_lh:
+                player.lh._command(player.lh._gantry, player.lh._joints)
+
+            if da_player is not None:
+                rh_g = cmd_rh[:3] if cmd_rh is not None else player.rh._gantry
+                lh_g = cmd_lh[:3] if cmd_lh is not None else (player.lh._gantry if player.lh is not None else np.array([0.25, TY_NOMINAL, TZ_HOVER]))
+                rh_w_des = np.asarray(rh_g, dtype=float) + da_player.RH_GANTRY_TO_WRIST
+                lh_w_des = np.asarray(lh_g, dtype=float) + da_player.LH_GANTRY_TO_WRIST
+                vr_ff = np.clip((rh_w_des - prev_rh_w) / dt, -12.0, 12.0)
+                vl_ff = np.clip((lh_w_des - prev_lh_w) / dt, -12.0, 12.0)
+                prev_rh_w = rh_w_des.copy()
+                prev_lh_w = lh_w_des.copy()
+                qd_arm = da_player.arm_ctrl.solve_ik_step(
+                    rh_w_des,
+                    lh_w_des,
+                    dt=dt,
+                    kp_pos=180.0,
+                    kp_rot=105.0,
+                    track_orientation=True,
+                    min_sep_x=0.058,
+                    min_elbow_sep_x=0.10,
+                    max_qdot=28.0,
+                    rh_vel_ff=vr_ff,
+                    lh_vel_ff=vl_ff,
+                )
+                q_cur_arm = np.array([float(sim_data.qpos[qa]) for qa in da_player.arm_ctrl.q_adrs])
+                q_arm_cmd = np.clip(q_cur_arm + qd_arm * (dt * 2.5), da_player.arm_ctrl.q_min, da_player.arm_ctrl.q_max)
+                for idx, aid in enumerate(da_player.arm_ctrl.act_ids):
+                    sim_data.ctrl[aid] = q_arm_cmd[idx]
+                da_player._sync_hand_gains_and_ctrl()
+
+            if sustain_aid >= 0:
+                ped_cmd = 1.0 if any((a - ped_lead) <= t < (b - ped_lead) for a, b in pedal_schedule) else 0.0
+                sim_data.ctrl[sustain_aid] = ped_cmd
+
+            if has_gravity:
+                sim_data.qfrc_applied[:] = 0.0
+                sim_data.qfrc_applied[arm_dofs] = sim_data.qfrc_bias[arm_dofs]
+            mujoco.mj_step(sim_model, sim_data)
+
+            if rh_palm_gid >= 0 and lh_palm_gid >= 0 and sim_data.ncon > 0:
+                for ci in range(sim_data.ncon):
+                    c = sim_data.contact[ci]
+                    if (c.geom1 == rh_palm_gid and c.geom2 == lh_palm_gid) or (
+                        c.geom1 == lh_palm_gid and c.geom2 == rh_palm_gid
+                    ):
+                        hand_collisions += 1
+                        break
+
+            pedal_down = bool(sustain_qadr >= 0 and float(sim_data.qpos[sustain_qadr]) >= 0.5)
+            if pedal_down and phys_ped_open is None:
+                phys_ped_open = round(t, 4)
+            elif not pedal_down and phys_ped_open is not None:
+                if t - phys_ped_open >= 0.04:
+                    phys_pedal_intervals.append((phys_ped_open, round(t, 4)))
+                phys_ped_open = None
+            if not pedal_down:
+                sustain_latched.clear()
+
+            for midi, qadr in key_q.items():
+                scale = key_scale.get(midi, 1.0)
+                depth = float(sim_data.qpos[qadr]) * scale
+                peaks[midi] = max(peaks[midi], depth)
+                if depth >= KEY_DOWN:
+                    if pedal_down:
+                        sustain_latched.add(midi)
+                    if midi not in held_down:
+                        held_down.add(midi)
+                        st = round(t, 4)
+                        strikes.append((st, midi))
+                        kv_phys = abs(float(sim_data.qvel[key_dof[midi]])) * scale
+                        pvel = calibrate_physical_velocity(kv_phys, player._key_black.get(midi, False))
+                        open_presses[midi] = (st, pvel, pvel)
+                elif depth < 0.0045 and midi in held_down:
+                    held_down.discard(midi)
+                    prev_p = open_presses.pop(midi, None)
+                    if prev_p is not None:
+                        strike_events.append((prev_p[0], midi, prev_p[1], round(t, 4)))
+                        phys_strike_events.append((prev_p[0], midi, prev_p[2], round(t, 4)))
+
+            if step % eval_stride == 0:
+                row = np.zeros(88, dtype=bool)
+                srow = np.zeros(88, dtype=bool)
+                for midi, qadr in key_q.items():
+                    if float(sim_data.qpos[qadr]) * key_scale.get(midi, 1.0) >= KEY_DOWN:
+                        row[midi - 21] = True
+                        srow[midi - 21] = True
+                    elif midi in sustain_latched:
+                        srow[midi - 21] = True
+                key_roll_frames.append(row)
+                sounding_roll_frames.append(srow)
+                pedal_roll_frames.append(pedal_down)
+
+            if on_step is not None:
+                on_step(step, t, sim_model, sim_data)
+            if view is not None and step % 16 == 0:
+                view.sync()
+
+            step += 1
+            t += dt
+
+    for midi, (st, vel_out, pvel) in list(open_presses.items()):
+        strike_events.append((st, midi, vel_out, round(duration, 4)))
+        phys_strike_events.append((st, midi, pvel, round(duration, 4)))
+    strike_events.sort(key=lambda x: (x[0], x[1]))
+    phys_strike_events.sort(key=lambda x: (x[0], x[1]))
+    if phys_ped_open is not None and duration - phys_ped_open >= 0.04:
+        phys_pedal_intervals.append((phys_ped_open, round(duration, 4)))
+    intended_flat.sort(key=lambda n: (n.onset, n.pitch))
+
+    return PlayResult(
+        peaks={m: d for m, d in peaks.items() if d > 1e-5},
+        intended=intended_flat,
+        duration=duration,
+        strikes=strikes,
+        strike_events=strike_events,
+        phys_strike_events=phys_strike_events,
+        pedal_intervals=phys_pedal_intervals if sustain_qadr >= 0 else estimate_sustain_pedal(used_events),
+        hand_collisions=hand_collisions,
+        key_roll_20hz=np.asarray(key_roll_frames, dtype=bool) if key_roll_frames else None,
+        sounding_roll_20hz=np.asarray(sounding_roll_frames, dtype=bool) if sounding_roll_frames else None,
+        pedal_roll_20hz=np.asarray(pedal_roll_frames, dtype=bool) if pedal_roll_frames else None,
+    )
+
+
 def rollout_mirror_policy_in_mujoco(
     policy: ActionChunkFlowTransformer,
     entry: LadderEntry,
@@ -91,15 +426,50 @@ def rollout_mirror_policy_in_mujoco(
     max_sec: Optional[float] = None,
     drop_proprio: bool = True,
     obs_version: str = "v1",
+    hinged: bool = False,
+    dual_arm: bool = False,
 ) -> Tuple[Dict[str, float], Optional[Dict[str, np.ndarray]]]:
     """Closed-loop MuJoCo evaluation (and optional online DAgger collection) for Z2 mirror policy."""
     eff_entry = entry
     if max_sec is not None:
         eff_entry = LadderEntry(entry.tier, entry.title, entry.score_path, entry.hands, (0.0, float(max_sec)))
     all_ev, hands = prepare_entry_events(eff_entry, full=False)
+    planned, _ = _planned_notes(all_ev, hands=hands)
+
+    if not collect_dagger and (hinged or dual_arm):
+        res = play_with_flow_policy(
+            all_ev,
+            policy,
+            hands=hands,
+            dual_arm=dual_arm,
+            hinged=hinged,
+            sample_hz=sample_hz,
+            ode_steps=ode_steps,
+            exec_steps=exec_steps,
+            temporal_ensemble=temporal_ensemble,
+            ensemble_k=ensemble_k,
+        )
+        f1m = compute_robopianist_f1(
+            [(n.pitch, n.onset, n.release) for n in planned],
+            res.key_roll_20hz,
+            res.strikes,
+            fps=20.0,
+            onset_tol=0.050,
+        )
+        return (
+            {
+                "title": entry.title,
+                "frame_f1": f1m.frame_f1,
+                "onset_f1": f1m.onset_f1,
+                "strikes": len(res.strikes),
+                "planned": len(planned),
+                "hand_collisions": res.hand_collisions,
+            },
+            None,
+        )
+
     rh_notes = schedule_notes(all_ev, staff=1)
     lh_notes = schedule_notes(all_ev, staff=2)
-    planned, _ = _planned_notes(all_ev, hands=hands)
 
     player = HandPlayer()
     mujoco.mj_resetData(player.model, player.data)
@@ -115,7 +485,7 @@ def rollout_mirror_policy_in_mujoco(
         active_arms.append(player.rh)
     elif player.lh is not None:
         park_tx = float(player.rh._joint_range[player.rh._gantry_map["tx"]][1])
-        player.rh._gantry = np.array([park_tx, -0.508, 0.117], dtype=float)
+        player.rh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
         player.rh._joints = player.rh._idle_joints()
         player.rh.write_initial_state()
     if use_lh and player.lh is not None:
@@ -126,7 +496,7 @@ def rollout_mirror_policy_in_mujoco(
         active_arms.append(player.lh)
     elif player.lh is not None:
         park_tx = float(player.lh._joint_range[player.lh._gantry_map["tx"]][0])
-        player.lh._gantry = np.array([park_tx, -0.508, 0.117], dtype=float)
+        player.lh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
         player.lh._joints = player.lh._idle_joints()
         player.lh.write_initial_state()
     mujoco.mj_forward(player.model, player.data)
@@ -231,6 +601,9 @@ def rollout_mirror_policy_in_mujoco(
             player.data.qfrc_applied[:] = 0.0
             player.data.qfrc_applied[player._arm_dofs] = player.data.qfrc_bias[player._arm_dofs]
         mujoco.mj_step(player.model, player.data)
+        if collect_dagger:
+            for arm in active_arms:
+                arm.observe_after_step()
 
         for midi, qadr in player._key_q.items():
             depth = float(player.data.qpos[qadr]) * player._key_scale.get(midi, 1.0)
@@ -374,6 +747,9 @@ def rollout_flow_policy_in_mujoco(
             player.data.qfrc_applied[:] = 0.0
             player.data.qfrc_applied[player._arm_dofs] = player.data.qfrc_bias[player._arm_dofs]
         mujoco.mj_step(player.model, player.data)
+        if collect_dagger:
+            for arm in active_arms:
+                arm.observe_after_step()
 
         for midi, qadr in player._key_q.items():
             depth = float(player.data.qpos[qadr]) * player._key_scale.get(midi, 1.0)
@@ -469,8 +845,59 @@ def main() -> None:
     parser.add_argument("--ensemble-k", type=float, default=1.2)
     parser.add_argument("--gantry-weight", type=float, default=3.5)
     parser.add_argument("--no-ensemble", action="store_true")
+    parser.add_argument("--eval-only", action="store_true", help="Evaluate a saved Flow Transformer checkpoint without training.")
+    parser.add_argument("--checkpoint", default=None, help="Path to saved `.pt` checkpoint for `--eval-only`.")
+    parser.add_argument("--hinged", action="store_true", help="Evaluate closed-loop rollouts on hinged piano keys.")
+    parser.add_argument("--dual-arm", action="store_true", help="Evaluate closed-loop rollouts on the 62-DOF dual-arm robot.")
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
+
+    if args.eval_only:
+        ckpt = args.checkpoint or args.out or "outputs/flow_mirror_v2.pt"
+        pol = ActionChunkFlowTransformer.load(ckpt, device=args.device)
+        meta = getattr(pol, "meta", {}) or {}
+        obs_ver = str(meta.get("obs_version", "v2" if pol.obs_dim == OBS_DIM_MIRROR_V2 else "v1"))
+        drop_p = bool(meta.get("drop_proprio", obs_ver != "v2" and pol.obs_dim < 160))
+        s_hz = float(meta.get("sample_hz", 40.0))
+        eval_entries = [
+            ("In-Dist", CONSERVATORY_SUITE[1]),
+            ("In-Dist", CONSERVATORY_SUITE[0]),
+            ("Unseen Zero-Shot", CONSERVATORY_SUITE[4]),
+            ("Unseen Zero-Shot", CONSERVATORY_SUITE[5]),
+            ("Unseen Zero-Shot", LEGACY_SUITE[6]),
+        ]
+        tag = ("62-DOF Dual-Arm " if args.dual_arm else "Gantry ") + ("Hinged" if args.hinged else "Prismatic")
+        print(f"\n=== Flow Transformer Eval-Only ({ckpt} | {tag} | obs={obs_ver}) ===")
+        print("| Split | Piece | 20Hz F1 | ±50ms Onset F1 | Strikes/Planned |")
+        print("| --- | --- | ---: | ---: | ---: |")
+        u_f1s, u_of1s = [], []
+        for split, ent in eval_entries:
+            rm, _ = rollout_mirror_policy_in_mujoco(
+                pol,
+                ent,
+                sample_hz=s_hz,
+                exec_steps=args.exec_steps,
+                temporal_ensemble=not args.no_ensemble,
+                ensemble_k=args.ensemble_k,
+                drop_proprio=drop_p,
+                obs_version=obs_ver,
+                hinged=args.hinged,
+                dual_arm=args.dual_arm,
+            )
+            if "Unseen" in split:
+                u_f1s.append(rm["frame_f1"])
+                u_of1s.append(rm["onset_f1"])
+            print(
+                f"| {split} | {rm['title']} | {rm['frame_f1']:.3f} | {rm['onset_f1']:.3f} | "
+                f"{rm['strikes']}/{rm['planned']} |",
+                flush=True,
+            )
+        if u_f1s:
+            print(
+                f"\nMean Unseen Zero-Shot ({len(u_f1s)} pieces, {tag}): "
+                f"20Hz Frame F1 = {float(np.mean(u_f1s)):.3f}, ±50ms Onset F1 = {float(np.mean(u_of1s)):.3f}"
+            )
+        return
 
     data = np.load(args.dataset)
     mode = str(data["mode"]) if "mode" in data else "bimanual"
@@ -494,6 +921,11 @@ def main() -> None:
     t0 = time.perf_counter()
 
     if mode == "mirror":
+        if args.backend != "torch":
+            raise SystemExit(
+                "Z2 mirror-equivariant Flow Transformer requires `--backend torch` (PyTorch). "
+                "Use a `bimanual` dataset for `--backend numpy`."
+            )
         obs_version = str(data["obs_version"]) if "obs_version" in data else ("v2" if obs.shape[1] == OBS_DIM_MIRROR_V2 else "v1")
         drop_proprio = (not args.keep_proprio) and (obs_version != "v2")
         if drop_proprio and obs.shape[1] >= 162:
@@ -548,7 +980,13 @@ def main() -> None:
             log_every=5,
         )
         wall = time.perf_counter() - t0
-        pol.save(args.out)
+        pol_meta = {
+            "mode": "mirror",
+            "obs_version": obs_version,
+            "sample_hz": sample_hz,
+            "drop_proprio": drop_proprio,
+        }
+        pol.save(args.out, meta=pol_meta)
 
         tr_pred = pol.sample_action(obs_tr_c[:512], num_steps=8, deterministic=True)
         tr_mse = float(np.mean((tr_pred - act_tr_c[:512, 0, :]) ** 2))
@@ -589,6 +1027,7 @@ def main() -> None:
                     sample_hz=sample_hz,
                     exec_steps=args.exec_steps,
                     temporal_ensemble=not args.no_ensemble,
+                    ensemble_k=args.ensemble_k,
                     collect_dagger=True,
                     dagger_stream_base=next_stream,
                     drop_proprio=drop_proprio,
@@ -623,7 +1062,7 @@ def main() -> None:
                 log_every=5,
                 seed=42 + rnd,
             )
-            pol.save(args.out)
+            pol.save(args.out, meta=pol_meta)
             print(
                 f"[DAgger Round {rnd}/{args.dagger_rounds}] +{new_frames} corrective chunks "
                 f"(total={len(all_o)}) | loss={d_stats['final_loss']:.4f} "
@@ -705,7 +1144,13 @@ def main() -> None:
             lr=args.lr,
         )
         wall = time.perf_counter() - t0
-        pol.save(args.out)
+        pol_meta = {
+            "mode": "mirror",
+            "obs_version": obs_version,
+            "sample_hz": sample_hz,
+            "drop_proprio": drop_proprio,
+        }
+        pol.save(args.out, meta=pol_meta)
 
         tr_pred = pol.sample_action(obs[train_mask][:256], num_steps=8, deterministic=True)
         tr_mse = float(np.mean((tr_pred - act[train_mask][:256]) ** 2))
@@ -726,7 +1171,13 @@ def main() -> None:
         )
         stats = pol.train_cfm(obs[train_mask], act[train_mask], epochs=args.epochs)
         wall = time.perf_counter() - t0
-        pol.save(args.out)
+        pol_meta = {
+            "mode": "mirror",
+            "obs_version": obs_version,
+            "sample_hz": sample_hz,
+            "drop_proprio": drop_proprio,
+        }
+        pol.save(args.out, meta=pol_meta)
 
         tr_pred = pol.sample_action(obs[train_mask][:256], num_steps=8, deterministic=True)
         tr_mse = float(np.mean((tr_pred - act[train_mask][:256]) ** 2))

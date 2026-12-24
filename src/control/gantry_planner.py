@@ -176,16 +176,34 @@ def plan_sustain_pedal_schedule(
     planned_notes: Sequence[ScheduledNote],
     duration: float,
     fps: float = 20.0,
+    explicit_pedal: Optional[Sequence[Tuple[float, float]]] = None,
 ) -> List[Tuple[float, float]]:
     """Plan physically authentic CC64 damper-lift intervals `(down_sec, up_sec)` for a 1-DOF pedal.
 
-    1. Honors explicit MusicXML `<pedal type='start|stop|change'/>` annotations when present.
+    1. Honors explicit MusicXML `<pedal type='start|stop|change'/>` annotations (via `explicit_pedal`
+       or per-event `e['pedal']`) when present.
     2. Otherwise compares each note's written score duration against its physically planned finger
        hold duration (`planned_notes`): depresses the single global sustain pedal only during
        frames where sustaining uncut written harmonies yields net positive acoustic fidelity
        (`sustained_notes_needed > would_blur_released_notes`), lifting cleanly at harmony/bass
        changes (`40ms` damper clear) so dry Baroque/Classical passages remain unblurred.
     """
+    if explicit_pedal:
+        raw_p = sorted(
+            (max(0.0, float(a)), min(float(duration), float(b)))
+            for a, b in explicit_pedal
+            if min(float(duration), float(b)) - max(0.0, float(a)) >= 0.04
+        )
+        cleaned: List[Tuple[float, float]] = []
+        for idx, (a, b) in enumerate(raw_p):
+            # Insert a brief 45ms damper-clear lift before an immediately adjacent pedal change
+            if idx + 1 < len(raw_p) and (raw_p[idx + 1][0] - b) < 0.045:
+                b = max(a + 0.04, raw_p[idx + 1][0] - 0.045)
+            if b - a >= 0.04:
+                cleaned.append((round(a, 4), round(b, 4)))
+        if cleaned:
+            return cleaned
+
     # 1) Check for explicit MusicXML pedal markings embedded on events
     explicit: List[Tuple[float, float]] = []
     ped_open: Optional[float] = None

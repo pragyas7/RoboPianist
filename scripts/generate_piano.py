@@ -32,7 +32,16 @@ HINGE_HEADER = """
 """
 
 FOOTER = """
+            <!-- Physical CC64 Sustain Pedal (1-DOF spring-loaded damper-lift pedal) -->
+            <body name="sustain_pedal_body" pos="0.72 -0.22 -0.18">
+                <inertial pos="0 0 0" mass="0.10" diaginertia="0.0005 0.0005 0.0005"/>
+                <joint name="sustain_pedal" type="slide" axis="0 0 -1" range="0 1" stiffness="40" damping="3.0" armature="0.01" limited="true"/>
+                <geom name="sustain_pedal_geom" type="box" size="0.025 0.065 0.008" rgba="0.82 0.68 0.25 1" contype="0" conaffinity="0"/>
+            </body>
   </worldbody>
+  <actuator>
+    <position name="A_sustain_pedal" joint="sustain_pedal" kp="600" kv="30" ctrlrange="0 1" forcerange="-200 200"/>
+  </actuator>
 </mujoco>
 """
 

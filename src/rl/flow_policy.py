@@ -36,8 +36,15 @@ except ImportError:  # pragma: no cover
     HAS_TORCH = False
 
 
+def _no_grad():
+    """Decorator equivalent to `@torch.no_grad()` that stays safe when PyTorch is absent."""
+    if HAS_TORCH:
+        return torch.no_grad()
+    return lambda fn: fn
+
+
 def resolve_torch_device(device: Optional[str] = None) -> "torch.device":
-    """Pick the best available PyTorch compute device (MPS -> CUDA -> CPU)."""
+    """Pick the best available PyTorch compute device (CUDA -> MPS -> CPU)."""
     if not HAS_TORCH:
         raise RuntimeError("PyTorch is not installed. Run `pip install torch`.")
     if device is not None and device != "auto":
@@ -415,7 +422,9 @@ if HAS_TORCH:
             h1 = self.norm1(x) * (1.0 + scale1[:, None, :]) + shift1[:, None, :]
             qkv = self.qkv(h1).view(B, H, 3, self.n_heads, self.head_dim)
             q, k, v = qkv.permute(2, 0, 3, 1, 4)
-            attn_out = F.scaled_dot_product_attention(q, k, v, dropout_p=0.0)
+            attn_out = F.scaled_dot_product_attention(
+                q, k, v, dropout_p=self.attn_drop if self.training else 0.0
+            )
             attn_out = self.proj_drop(self.proj(attn_out.transpose(1, 2).reshape(B, H, D)))
             x = x + gate1[:, None, :] * attn_out
 
@@ -542,7 +551,7 @@ class ActionChunkFlowTransformer:
         self.act_mean = flat_a.mean(axis=0).astype(np.float32)
         self.act_std = np.maximum(flat_a.std(axis=0), 1e-3).astype(np.float32)
 
-    @torch.no_grad()
+    @_no_grad()
     def _update_ema(self, decay: float = 0.995) -> None:
         for p_ema, p in zip(self.ema_net.parameters(), self.net.parameters()):
             p_ema.data.mul_(decay).add_(p.data, alpha=1.0 - decay)
@@ -686,7 +695,9 @@ class ActionChunkFlowTransformer:
                 print(f"  [ep {ep:3d}/{epochs}] train_cfm={avg_loss:.4f}{v_str}", flush=True)
 
         if best_ema_state is not None:
-            self.ema_net.load_state_dict({k: v.to(self.device) for k, v in best_ema_state.items()})
+            dev_state = {k: v.to(self.device) for k, v in best_ema_state.items()}
+            self.ema_net.load_state_dict(dev_state)
+            self.net.load_state_dict(dev_state)
 
         self.net.eval()
         self.ema_net.eval()
@@ -701,7 +712,7 @@ class ActionChunkFlowTransformer:
             out_stats["best_val_loss"] = best_val
         return out_stats
 
-    @torch.no_grad()
+    @_no_grad()
     def sample_chunk(
         self,
         obs: np.ndarray,
@@ -748,10 +759,11 @@ class ActionChunkFlowTransformer:
         rng: Optional[np.random.Generator] = None,
     ) -> np.ndarray:
         """Compatibility API returning the first step of the sampled action chunk."""
-        chunk = self.sample_chunk(obs, num_steps=num_steps, deterministic=deterministic)
+        seed = int(rng.integers(0, 2**31 - 1)) if (not deterministic and rng is not None) else None
+        chunk = self.sample_chunk(obs, num_steps=num_steps, deterministic=deterministic, seed=seed)
         return chunk[0] if obs.ndim == 1 else chunk[:, 0, :]
 
-    def save(self, path: str) -> None:
+    def save(self, path: str, meta: Optional[Dict[str, object]] = None) -> None:
         payload = {
             "arch": "ActionChunkFlowTransformer",
             "obs_dim": self.obs_dim,
@@ -767,6 +779,7 @@ class ActionChunkFlowTransformer:
             "act_std": self.act_std,
             "net_state": {k: v.cpu() for k, v in self.net.state_dict().items()},
             "ema_state": {k: v.cpu() for k, v in self.ema_net.state_dict().items()},
+            "meta": dict(meta or getattr(self, "meta", {})),
         }
         torch.save(payload, path)
 
@@ -793,6 +806,7 @@ class ActionChunkFlowTransformer:
         pol.ema_net.load_state_dict(payload["ema_state"])
         pol.net.to(pol.device).eval()
         pol.ema_net.to(pol.device).eval()
+        pol.meta = dict(payload.get("meta") or {})
         return pol
 
 

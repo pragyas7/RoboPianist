@@ -122,6 +122,8 @@ def _draw_hud(
 def _load_or_plan_events(
     input_path: str,
     window: Optional[Tuple[float, float]] = None,
+    neural_model: Optional[str] = None,
+    neural_weight: float = 0.85,
 ) -> Tuple[List[dict], Optional[List[Tuple[float, float]]]]:
     """Load events from a precomputed plan JSON, or plan on-the-fly from `.mxl`/`.mid`."""
     ext = os.path.splitext(input_path)[1].lower()
@@ -162,9 +164,14 @@ def _load_or_plan_events(
     rh, lh, _ = redistribute_two_staff_chords(rh, lh)
     rh = expand_rolled_chords(rh, "right")
     lh = expand_rolled_chords(lh, "left")
-    for e, f in zip(rh, DPSolver("right").solve(rh) if rh else []):
+    scorer = None
+    if neural_model:
+        from src.fingering.neural_scorer import NeuralTransitionScorer
+
+        scorer = NeuralTransitionScorer.load(neural_model)
+    for e, f in zip(rh, DPSolver("right", neural_scorer=scorer, neural_weight=neural_weight).solve(rh) if rh else []):
         e["fingering"] = f
-    for e, f in zip(lh, DPSolver("left").solve(lh) if lh else []):
+    for e, f in zip(lh, DPSolver("left", neural_scorer=scorer, neural_weight=neural_weight).solve(lh) if lh else []):
         e["fingering"] = f
     all_ev = sorted(rh + lh, key=lambda x: (x["onset_sec"], x["staff"]))
     return all_ev, (pedals or None)
@@ -180,9 +187,16 @@ def render_plan_video(
     max_seconds: Optional[float] = None,
     window: Optional[Tuple[float, float]] = None,
     dual_arm: bool = False,
+    hinged: bool = False,
     compute_metrics: bool = False,
+    neural_model: Optional[str] = None,
+    neural_weight: float = 0.85,
+    policy: str = "nominal",
+    policy_path: Optional[str] = None,
 ) -> Dict[str, object]:
-    events, explicit_pedal = _load_or_plan_events(plan_path, window=window)
+    events, explicit_pedal = _load_or_plan_events(
+        plan_path, window=window, neural_model=neural_model, neural_weight=neural_weight
+    )
     if events:
         first_on = min(float(e.get("onset_sec", e.get("onset", 0.0))) for e in events)
         if first_on > 0.60:
@@ -205,15 +219,19 @@ def render_plan_video(
         hands = "right"
 
     if dual_arm:
-        da_player = DualArmConcertPlayer()
+        da_player = DualArmConcertPlayer(hinged=hinged)
         model = da_player.model
         key_q = da_player._key_q
+        key_scale = da_player._key_scale
         key_box = da_player.ref_player._key_box
         key_black = da_player.ref_player._key_black
     else:
-        player = HandPlayer()
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        model_path = os.path.join(repo_root, "assets", "scene_shadow_hinged.xml") if hinged else None
+        player = HandPlayer(model_path=model_path)
         model = player.model
         key_q = player._key_q
+        key_scale = player._key_scale
         key_box = player._key_box
         key_black = player._key_black
 
@@ -262,21 +280,21 @@ def render_plan_video(
             pm_i = int(pm)
             roll_notes.append((on, on + max(0.08, min(1.5, durs.get(pm_i, 0.25))), pm_i, st == 2))
 
-    def _on_step(step_idx: int, t: float, model: mujoco.MjModel, data: mujoco.MjData) -> None:
+    def _on_step(step_idx: int, t: float, sim_model: mujoco.MjModel, sim_data: mujoco.MjData) -> None:
         nonlocal smooth_look_x
         if step_idx % stride != 0:
             return
 
         # Highlight pressed keys dynamically (gold for RH/high, cyan for LH/low)
         if dual_arm:
-            rh_x = float(data.site_xpos[da_player.arm_ctrl.rh_site_id][0])
-            lh_x = float(data.site_xpos[da_player.arm_ctrl.lh_site_id][0])
+            rh_x = float(sim_data.site_xpos[da_player.arm_ctrl.rh_site_id][0])
+            lh_x = float(sim_data.site_xpos[da_player.arm_ctrl.lh_site_id][0])
         else:
-            rh_x = float(data.qpos[rh_tx_q])
-            lh_x = float(data.qpos[lh_tx_q]) if lh_tx_q is not None else rh_x
+            rh_x = float(sim_data.qpos[rh_tx_q])
+            lh_x = float(sim_data.qpos[lh_tx_q]) if lh_tx_q is not None else rh_x
         pressed_states: Dict[int, Tuple[float, bool]] = {}
         for midi, (gid, base_rgba, is_black) in key_geoms.items():
-            depth = float(data.qpos[key_q[midi]])
+            depth = float(sim_data.qpos[key_q[midi]]) * key_scale.get(midi, 1.0)
             alpha = float(np.clip(depth / KEY_DOWN, 0.0, 1.0))
             if alpha > 0.08:
                 kx = key_box[midi][0]
@@ -299,15 +317,40 @@ def render_plan_video(
             smooth_look_x = 0.92 * smooth_look_x + 0.08 * target_x
         cam.lookat[0] = smooth_look_x
 
-        renderer.update_scene(data, camera=cam)
+        if sim_model is not model:
+            # Mirror live qpos into renderer's model/data (used when Flow policy owns its own sim)
+            if sim_data.qpos.shape == data_vis.qpos.shape:
+                data_vis.qpos[:] = sim_data.qpos
+                mujoco.mj_forward(model, data_vis)
+            renderer.update_scene(data_vis, camera=cam)
+        else:
+            renderer.update_scene(sim_data, camera=cam)
         raw_frame = renderer.render().copy()
         ped_down = any(d <= t <= u for d, u in pedal_est)
         frames.append(_draw_hud(raw_frame, t, est_dur, pressed_states, ped_down, upcoming_notes=roll_notes))
 
-    if dual_arm:
-        result = da_player.play(events, hands=hands, on_step=_on_step).play
+    data_vis = mujoco.MjData(model)
+    if policy == "flow":
+        from scripts.train_flow_generalist import play_with_flow_policy
+
+        ckpt = policy_path or "outputs/flow_mirror_v2.pt"
+        result = play_with_flow_policy(
+            events,
+            ckpt,
+            hands=hands,
+            dual_arm=dual_arm,
+            hinged=hinged,
+            on_step=_on_step,
+            pedal_intervals=explicit_pedal,
+        )
+    elif dual_arm:
+        result = da_player.play(
+            events, hands=hands, on_step=_on_step, pedal_intervals=explicit_pedal
+        ).play
     else:
-        result = player.play(events, viewer=False, hands=hands, on_step=_on_step)
+        result = player.play(
+            events, viewer=False, hands=hands, on_step=_on_step, pedal_intervals=explicit_pedal
+        )
     renderer.close()
 
     # Restore original key colors
@@ -414,7 +457,11 @@ def render_plan_video(
             "hand_collisions": int(result.hand_collisions),
             "fingering_legal_pct": round(100.0 * n_legal / max(1, n_ev), 1),
             "duration_sec": round(float(result.duration), 2),
-            "robot_mode": "62-DOF Dual-Arm + Shadow Hands" if dual_arm else "Gantry Bimanual Shadow Hands",
+            "robot_mode": (
+                ("Flow Transformer on " if policy == "flow" else "")
+                + ("62-DOF Dual-Arm + Shadow Hands" if dual_arm else "Gantry Bimanual Shadow Hands")
+                + (" (Hinged)" if hinged else "")
+            ),
         }
 
     print(f"[render_video] Rendered {len(frames)} frames ({result.duration:.2f}s) -> {outputs['video']}")
@@ -432,6 +479,11 @@ def main() -> None:
     parser.add_argument("--max-seconds", type=float, default=None, help="Optional clip length cap (s)")
     parser.add_argument("--window", nargs=2, type=float, default=None, help="Optional excerpt [start, end] sec")
     parser.add_argument("--dual-arm", action="store_true", help="Render on true 62-DOF dual 7-DOF arms + Shadow Hands scene.")
+    parser.add_argument("--hinged", action="store_true", help="Use back-pivoted hinged piano keys scene.")
+    parser.add_argument("--neural-model", default=None, help="Optional Z2 NeuralTransitionScorer checkpoint.")
+    parser.add_argument("--neural-weight", type=float, default=0.85)
+    parser.add_argument("--policy", choices=("nominal", "flow"), default="nominal")
+    parser.add_argument("--policy-path", default=None, help="Checkpoint path when --policy flow.")
     args = parser.parse_args()
     render_plan_video(
         args.plan,
@@ -443,6 +495,11 @@ def main() -> None:
         max_seconds=args.max_seconds,
         window=tuple(args.window) if args.window else None,
         dual_arm=args.dual_arm,
+        hinged=args.hinged,
+        neural_model=args.neural_model,
+        neural_weight=args.neural_weight,
+        policy=args.policy,
+        policy_path=args.policy_path,
     )
 
 

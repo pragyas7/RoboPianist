@@ -50,6 +50,8 @@ import json
 import os
 from typing import Any, Dict, List, Optional
 
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 
@@ -194,7 +196,7 @@ def plot_plan_to_pdf(plan_path: str, pdf_path: str, title: Optional[str] = None)
     if rh_points:
         t_r = [p[0] for p in rh_points]
         pitch_r = [p[1] for p in rh_points]
-        ax_roll.scatter(t_r, pitch_r, marker="o", s=18, alpha=0.7, label="RH notes")
+        ax_roll.scatter(t_r, pitch_r, marker="o", s=18, alpha=0.7, color="tab:red", label="RH notes")
 
         # Draw finger labels on top
         for t, p, f in rh_points:
@@ -205,7 +207,7 @@ def plot_plan_to_pdf(plan_path: str, pdf_path: str, title: Optional[str] = None)
     if lh_points:
         t_l = [p[0] for p in lh_points]
         pitch_l = [p[1] for p in lh_points]
-        ax_roll.scatter(t_l, pitch_l, marker="o", s=18, alpha=0.7, label="LH notes")
+        ax_roll.scatter(t_l, pitch_l, marker="o", s=18, alpha=0.7, color="tab:blue", label="LH notes")
 
         for t, p, f in lh_points:
             if f is not None:
