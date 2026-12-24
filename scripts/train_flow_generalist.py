@@ -504,10 +504,17 @@ def extract_hand_mirror_v3_obs(player, arm, hand_notes, other_arm, t: float) -> 
 
 def _convert_v2_piece_to_v3(task):
     """Worker: re-derive fingering-free v3 obs/anchors for one piece of the v2 dataset (sim-free)."""
-    (entry, obs_v2, act, anc_v2, sgn, stm, sample_hz, key_x, key_black) = task
+    (entry, full, max_sec, obs_v2, act, anc_v2, sgn, stm, sample_hz, key_x, key_black) = task
     from src.control.gantry_planner import ScheduledNote  # noqa: F401  (pickle safety)
 
-    events, _ = prepare_score_only_events(entry, full=False)
+    # Rebuild events exactly as `record_mirror_trajectory(full=..., max_sec=...)` did
+    if max_sec is not None and full:
+        eff = LadderEntry(entry.tier, entry.title, entry.score_path, entry.hands, (0.0, float(max_sec)))
+        events, _ = prepare_score_only_events(eff, full=False)
+    else:
+        events, _ = prepare_score_only_events(entry, full=full)
+        if max_sec is not None:
+            events = [e for e in events if e["onset_sec"] <= float(max_sec)]
     obs_v3 = np.zeros((len(obs_v2), OBS_DIM_MIRROR_V3), dtype=np.float32)
     anc_v3 = np.zeros(len(obs_v2), dtype=np.float32)
     n_anchor_match = 0
@@ -551,6 +558,25 @@ def _convert_v2_piece_to_v3(task):
     return obs_v3, anc_v3, n_anchor_match, n_timing_match
 
 
+V3_MIN_ALIGNMENT = 0.90
+
+
+def _v3_cache_is_current(cache_path: str, v2_path: str) -> bool:
+    """True when the cached v3 dataset was converted from this exact (unmodified) v2 dataset."""
+    if not os.path.exists(cache_path):
+        return False
+    try:
+        c = np.load(cache_path, allow_pickle=False)
+        src = str(c["source_dataset"]) if "source_dataset" in c.files else ""
+        mtime = float(c["source_mtime"]) if "source_mtime" in c.files else -1.0
+    except Exception:
+        return False
+    current = src == os.path.abspath(v2_path) and abs(mtime - os.path.getmtime(v2_path)) < 1e-3
+    if not current:
+        print(f"[v3 dataset] {cache_path} is stale for {v2_path}; rebuilding.", flush=True)
+    return current
+
+
 def build_v3_dataset_from_v2(v2_path: str, out_path: str, max_sec: float = 75.0, workers: int = 8) -> str:
     """Drop ALL fingering information from the v2 dataset: keep the exact same 316k teacher frames
     and 25-D world-space action targets, but replace the finger-aligned 120-D obs (and anchors) by
@@ -572,16 +598,26 @@ def build_v3_dataset_from_v2(v2_path: str, out_path: str, max_sec: float = 75.0,
     key_black = {int(p): bool(v) for p, v in hp._key_black.items()}
     del hp
 
+    rec_full = bool(data["full_length"]) if "full_length" in data.files else True
+    if "record_max_sec" in data.files:
+        rec_max = float(data["record_max_sec"])
+        rec_max_sec: Optional[float] = None if rec_max < 0 else rec_max
+    else:
+        rec_max_sec = float(max_sec)
+        print(
+            f"[v3 dataset] WARNING: {v2_path} does not record its max_sec; assuming --v3-max-sec={max_sec} "
+            f"(full_length={rec_full}). Conversion aborts if the result does not align with v2.",
+            flush=True,
+        )
+
     tasks, order = [], []
     for p in sorted(int(x) for x in np.unique(pid)):
         ent = _resolve_entry_for_pid(data, p)
         if ent is None:
             raise RuntimeError(f"Cannot resolve score for piece_id={p}")
-        # Same effective entry as `record_mirror_trajectory(full=True, max_sec=...)` (roll_chords default)
-        ent = LadderEntry(ent.tier, ent.title, ent.score_path, ent.hands, (0.0, float(max_sec)))
         m = np.where(pid == p)[0]
         order.append(m)
-        tasks.append((ent, obs[m], act[m], anc[m], sgn[m], stm[m], sample_hz, key_x, key_black))
+        tasks.append((ent, rec_full, rec_max_sec, obs[m], act[m], anc[m], sgn[m], stm[m], sample_hz, key_x, key_black))
 
     obs3 = np.zeros((len(obs), OBS_DIM_MIRROR_V3), dtype=np.float32)
     anc3 = np.zeros(len(obs), dtype=np.float32)
@@ -592,12 +628,19 @@ def build_v3_dataset_from_v2(v2_path: str, out_path: str, max_sec: float = 75.0,
             anc3[m] = a3
             a_match += am
             t_match += tm
+    if a_match / max(1, len(obs3)) < V3_MIN_ALIGNMENT:
+        raise RuntimeError(
+            f"v3 conversion of {v2_path} is misaligned with the v2 recording (anchor_x matches on only "
+            f"{a_match / max(1, len(obs3)):.1%} of frames, need >= {V3_MIN_ALIGNMENT:.0%}); check that "
+            "--v3-max-sec / --full match how the v2 dataset was recorded."
+        )
     np.savez_compressed(
         out_path,
         mode=np.array("mirror"),
         obs_version=np.array("v3"),
         fingering_free=np.array(True),
-        source_dataset=np.array(v2_path),
+        source_dataset=np.array(os.path.abspath(v2_path)),
+        source_mtime=np.array(os.path.getmtime(v2_path)),
         obs=obs3,
         action=act,
         anchor_x=anc3,
@@ -1559,7 +1602,7 @@ def main() -> None:
         src = np.load(args.dataset)
         src_ver = str(src["obs_version"]) if "obs_version" in src else "v1"
         if src_ver == "v2":
-            if not os.path.exists(args.v3_dataset):
+            if not _v3_cache_is_current(args.v3_dataset, args.dataset):
                 build_v3_dataset_from_v2(args.dataset, args.v3_dataset, max_sec=args.v3_max_sec, workers=args.workers)
             args.dataset = args.v3_dataset
         elif src_ver != "v3":

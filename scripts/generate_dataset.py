@@ -930,6 +930,7 @@ def generate_mirror_dataset(
         score_paths=np.array(score_paths),
         sample_hz=np.array(sample_hz, dtype=np.float32),
         full_length=np.array(bool(full)),
+        record_max_sec=np.array(-1.0 if max_sec is None else float(max_sec), dtype=np.float32),
     )
     print(
         f"[dataset-mirror] Saved {len(obs)} canonical single-hand frames ({total_sim_sec:.1f}s bimanual, "
