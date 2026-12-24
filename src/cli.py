@@ -203,6 +203,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_wm.add_argument("--backend", choices=("torch", "numpy"), default=None)
     p_wm.add_argument("--multi-piece", action="store_true", help="Pretrain Tactile TD-MPC2 across multi-piece domain randomization.")
     p_wm.add_argument("--unseen-suite", action="store_true", help="Also benchmark 3 unseen perturbation regimes & unseen piece.")
+    p_wm.add_argument("--seed", type=int, default=0, help="Random-source offset (0 = reference run).")
+    p_wm.add_argument("--hold-reward", type=float, default=0.0, help="Dense frame-hold reward ablation (0 = strike-only).")
+    p_wm.add_argument("--unintended-hold-penalty", type=float, default=0.0)
     p_wm.add_argument("--out", default="outputs/tdmpc2_world_model.pt")
     p_wm.add_argument("--json-out", default="outputs/tactile_tdmpc2_bench.json")
 
@@ -536,6 +539,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             "--rollouts", str(args.rollouts),
             "--out", args.out,
             "--json-out", args.json_out,
+            "--seed", str(args.seed),
+            "--hold-reward", str(args.hold_reward),
+            "--unintended-hold-penalty", str(args.unintended_hold_penalty),
         ]
         if args.mxl:
             wm_argv.extend(["--mxl", args.mxl])

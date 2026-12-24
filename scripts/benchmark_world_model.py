@@ -623,6 +623,10 @@ def main() -> None:
     parser.add_argument("--damp", type=float, default=1.0)
     parser.add_argument("--drift", type=float, default=0.0070)
     parser.add_argument("--device", default="auto")
+    parser.add_argument(
+        "--seed", type=int, default=0,
+        help="Offset for every random source (model init, DR pretraining data & fit, adaptation); 0 = reference run.",
+    )
     parser.add_argument("--hold-reward", type=float, default=0.0, help="Dense intended-key frame-hold reward (0 = strike-only).")
     parser.add_argument("--unintended-hold-penalty", type=float, default=0.0, help="Penalty per frame of keys held outside intended windows.")
     parser.add_argument("--out", default="outputs/tdmpc2_world_model.pt")
@@ -684,9 +688,12 @@ def main() -> None:
             num_q=5,
             num_bins=51,
             device=args.device,
+            seed=7 + args.seed,
         )
         if args.multi_piece:
-            dr_buf = collect_multi_piece_dr_buffer(regimes_per_piece=6, seed=11, reward_kwargs=reward_kwargs)
+            dr_buf = collect_multi_piece_dr_buffer(
+                regimes_per_piece=6, seed=11 + args.seed, reward_kwargs=reward_kwargs
+            )
             pre_stats = wm.fit(
                 dr_buf["obs"],
                 dr_buf["act"],
@@ -701,6 +708,7 @@ def main() -> None:
                 horizon=3,
                 epochs=50,
                 batch_size=128,
+                seed=args.seed,
             )
             print(
                 f"[Tactile TD-MPC2 Multi-Piece DR Pretrain | {wm.device} | {wm.num_parameters/1e6:.2f}M params] "
@@ -710,7 +718,7 @@ def main() -> None:
                 f"sysid_l1={pre_stats['sysid_loss']:.4f}"
             )
         r_wm, wm_adapted, wm_stats, tac_mae = adapt_and_eval_torch(
-            wm, env, rollouts=args.rollouts, pretrained=bool(args.multi_piece), seed=7
+            wm, env, rollouts=args.rollouts, pretrained=bool(args.multi_piece), seed=7 + args.seed
         )
         if args.out:
             os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
@@ -834,7 +842,7 @@ def main() -> None:
             )
             u_base = run_eval_with_f1(u_env, lambda o: np.zeros(u_env.ACT_DIM, dtype=np.float32))
             u_adp, _, _, u_tac = adapt_and_eval_torch(
-                wm, u_env, rollouts=args.rollouts, pretrained=bool(args.multi_piece), seed=19
+                wm, u_env, rollouts=args.rollouts, pretrained=bool(args.multi_piece), seed=19 + args.seed
             )
             ip = u_adp.get("inferred_phys", {})
             print(
@@ -863,6 +871,7 @@ def main() -> None:
                 "damp": args.damp,
                 "drift_m": args.drift,
                 "rollouts": args.rollouts,
+                "seed": args.seed,
                 "base": r_base,
                 "model_free_rl": r_mf,
                 "tdmpc2": r_wm,
