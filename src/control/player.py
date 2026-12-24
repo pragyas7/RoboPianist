@@ -33,6 +33,7 @@ from src.control.finger_fsm import (
     STRIKE_LEAD,
     ActiveFingerNote as _ActiveFingerNote,
     AdaptiveLeadController as _AdaptiveLeadController,
+    AdaptiveVelocityController as _AdaptiveVelocityController,
     select_next_cluster,
     slew as _slew,
     slew_joints as _slew_joints,
@@ -81,6 +82,7 @@ from src.control.ik import (
     x_bounds_for_hand,
     x_rest_for_hand,
 )
+from src.control import finger_fsm as _finger_fsm
 from src.control.safety_shield import apply_layer_a_shield, compute_bimanual_hover
 from src.control.servo import ChordServo
 from src.planning.kinematics import resolve_model_path
@@ -367,6 +369,7 @@ class _HandArm:
 
         self._active: Dict[int, Optional[_ActiveFingerNote]] = {f: None for f in range(1, 6)}
         self._releasing: Dict[int, bool] = {f: False for f in range(1, 6)}
+        self._release_fast: Dict[int, bool] = {f: False for f in range(1, 6)}
         self._release_j4: Dict[int, float] = {f: 0.0 for f in range(1, 6)}
         self._release_lfj5: float = 0.0
         self._release_lift: Dict[int, bool] = {f: False for f in range(1, 6)}
@@ -389,6 +392,7 @@ class _HandArm:
         self._prev_tx: Optional[float] = None
         self._max_travel_z = 0.0
         self._lead_ctrl = _AdaptiveLeadController()
+        self._vel_ctrl = _AdaptiveVelocityController() if _finger_fsm.ADAPTIVE_VELOCITY else None
         for aids in self._flex_acts.values():
             for aid in aids:
                 self._base_flex_kp[aid] = float(self.model.actuator_gainprm[aid, 0])
@@ -793,6 +797,16 @@ class HandPlayer:
                         return int(act.note.velocity), (f == 1)
             return 80, False
 
+        def _record_strike_velocity(midi: int, score_vel: int, phys_vel: int) -> None:
+            for arm in active_arms:
+                if arm._vel_ctrl is None:
+                    continue
+                for f in range(1, 6):
+                    act = arm._active[f]
+                    if act is not None and act.note.pitch == midi:
+                        arm._vel_ctrl.record(f, act.is_black, score_vel, phys_vel)
+                        return
+
         with self._open_viewer(viewer) as view:
             if view is not None:
                 mid_x = float(np.median(all_txs))
@@ -876,6 +890,7 @@ class HandPlayer:
                             )
                             vel_out = int(np.clip(round(0.45 * phys_vel + 0.55 * score_vel), 20, 127))
                             open_presses[midi] = (st, vel_out, phys_vel)
+                            _record_strike_velocity(midi, score_vel, phys_vel)
                     elif depth < 0.0045:
                         key_peak_vel[midi] = 0.0
                         if midi in held_down:

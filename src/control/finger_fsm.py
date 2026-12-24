@@ -28,6 +28,13 @@ MAX_GANTRY_SPEED = 14.0
 MAX_JOINT_SPEED = 148.0
 ALIGN_TOL = 0.0065
 SPEED_GATE = 0.45
+# Release slew (x MAX_JOINT_SPEED; gentler outside fast passages to soften fingertip sweeps into
+# neighbouring keys) and retract flexion-stiffness multiplier for releasing fingers
+RELEASE_SPEED_SCALE = 1.10
+RELEASE_SPEED_SCALE_FAST = 1.65
+RETRACT_KP_MULT = 2.10
+# Online per-finger strike-velocity calibration from physical key-velocity feedback
+ADAPTIVE_VELOCITY = True
 
 
 @dataclass
@@ -72,6 +79,34 @@ class AdaptiveLeadController:
     def effective_lead(self, gap: float, extra: float = 0.0) -> float:
         cap = max(MIN_STRIKE_LEAD, gap * 0.65) if gap < 0.14 else max(MIN_STRIKE_LEAD + extra, gap * 0.58)
         return float(min(self.lead + extra, cap))
+
+
+class AdaptiveVelocityController:
+    """Layer B online strike-velocity calibration from pure-physical key-velocity feedback.
+
+    Keeps one multiplicative strike-stiffness correction per `(finger, is_black)` and nudges it
+    after every strike by the score-vs-physical MIDI velocity error, so systematic per-finger
+    biases (e.g. weak 5th-finger or over-driven thumb strikes) are removed during play.
+    Saturated readings (physical 127 / 20 at the matching extreme) carry no error direction and
+    are skipped.
+    """
+
+    def __init__(self, rate: float = 0.30, lo: float = 0.90, hi: float = 1.45):
+        self.rate = float(rate)
+        self.lo = float(lo)
+        self.hi = float(hi)
+        self.gain: Dict[Tuple[int, bool], float] = {}
+
+    def multiplier(self, finger: int, is_black: bool) -> float:
+        return self.gain.get((int(finger), bool(is_black)), 1.0)
+
+    def record(self, finger: int, is_black: bool, score_vel: int, phys_vel: int) -> None:
+        if (phys_vel >= 127 and score_vel >= 120) or (phys_vel <= 20 and score_vel <= 28):
+            return
+        key = (int(finger), bool(is_black))
+        err = (float(score_vel) - float(phys_vel)) / 100.0
+        g = self.gain.get(key, 1.0) * float(np.exp(self.rate * err))
+        self.gain[key] = float(np.clip(g, self.lo, self.hi))
 
 
 def slew(current: np.ndarray, target: np.ndarray, max_step: float) -> np.ndarray:
@@ -193,6 +228,7 @@ def step_arm_control(
                 if not act.is_black and abs(j4_p) > 0.15:
                     arm._release_lift[f] = True
                 arm._release_j4[f] = j4_p * (1.60 if not act.is_black else 1.0)
+            arm._release_fast[f] = act.is_fast
             arm._active[f] = None
             arm._releasing[f] = True
 
@@ -549,7 +585,9 @@ def step_arm_control(
             v_norm = float(np.clip((act.note.velocity - 20.0) / 107.0, 0.0, 1.0))
             step_f = MAX_JOINT_SPEED * (0.48 + 0.66 * v_norm) * dt
         elif arm._releasing[f]:
-            step_f = MAX_JOINT_SPEED * 1.65 * dt
+            # Fast passages keep the quick release so the next strike is not delayed
+            rel_scale = RELEASE_SPEED_SCALE_FAST if arm._release_fast[f] else RELEASE_SPEED_SCALE
+            step_f = MAX_JOINT_SPEED * rel_scale * dt
         elif arm._flip_stage[f] is not None:
             step_f = MAX_JOINT_SPEED * 1.90 * dt
         else:
@@ -574,12 +612,16 @@ def step_arm_control(
                 v_gain = 0.72 + 0.56 * v_norm
             else:
                 v_gain = 0.72 + 0.52 * v_norm
+            vel_ctrl = getattr(arm, "_vel_ctrl", None)
+            if vel_ctrl is not None and not act.is_fast:
+                # Fast passages keep their nominal strike stiffness: weakening them costs timing
+                v_gain *= vel_ctrl.multiplier(f, act.is_black)
         for aid in arm._flex_acts[f]:
             base_kp = arm._base_flex_kp[aid]
             base_kv = arm._base_flex_kv[aid]
             if striking or retracting:
                 base_mult = 2.25 if (f == 1 and act is not None and act.is_fast) else 2.10
-                kp_f = base_kp * (base_mult * v_gain if striking else base_mult)
+                kp_f = base_kp * (base_mult * v_gain if striking else RETRACT_KP_MULT)
                 kv_f = base_kv * (1.15 if f == 1 else 1.00)
             elif holding:
                 kp_f = base_kp * 1.85
