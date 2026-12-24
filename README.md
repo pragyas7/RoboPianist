@@ -25,7 +25,7 @@ Bimanual Shadow Hands (left + right) on independent 6-DOF gantries and a true 62
 5. **Residual RL, PyTorch Flow Matching Transformer & TD-MPC2 World-Model MPC (`src/rl/`)**:
    - Gymnasium-compatible `BimanualPianoResidualEnv` (`src/rl/env.py`, `OBS_DIM=134`) with physics domain randomization (`±10%` key stiffness, `±8%` actuator gain), **10-D peak fingertip `<touch>` tactile forces + 10-D per-finger tracking lag + 4-D active key deficit & neighbor-key lateral slip observations**, and physically pure `ctrl`-only gantry + virtual-stiffness residuals (`q_cmd = q_nom + beta * (q_nom - q_act)`).
    - Pure-NumPy OpenAI-ES/ARS trainer (`scripts/train_residual_rl.py`, optional `--backend sb3` PPO) lifting Chopin *Revolutionary Étude*'s rapid octave passage from **37/44 (84.1%)** nominal up to **43/44 (97.7%, 0 strays)** in 6 iterations (`outputs/residual_policy.npz`).
-   - **Zero-Shot Z₂ Mirror-Equivariant Flow Matching Transformer (`ActionChunkFlowTransformer`, `MirroredBimanualController`, `src/rl/flow_policy.py`)**: Exploits exact RH↔LH X-mirror equivariance (`0.0000` joint difference across all 22 Shadow Hand DOFs) so a single **1.08M-parameter** SDPA DiT AdaLN-Zero Transformer controls both hands in one batched MPS/CUDA ODE forward pass (`H=8` @ 40 Hz, anchor-consistent world-space chunk decoding, causal-confusion-free 109-D score-lookahead + tactile/regime input, online MuJoCo DAgger). Trained in **2.6 minutes** on Apple MPS GPU across **118,310 canonical frames (24.6 min, 19 training songs)** (`outputs/mirror_teacher_dataset.npz` → `outputs/flow_mirror_transformer.pt`), achieving **0.590 Mean Unseen Zero-Shot 20 Hz F1** across 3 completely unseen songs (**0.833** on unseen *Official Twinkle*, **0.921** in-dist on *Bach Minuet*) — surpassing OmniPianist's published `0.550` zero-shot average. Pure-NumPy `ConditionalFlowMatchingPolicy` preserved for zero-torch environments.
+   - **Zero-Shot Z₂ Mirror-Equivariant Flow Matching Transformer v2 (`ActionChunkFlowTransformer`, `MirroredBimanualController`, `src/rl/flow_policy.py`)**: Exploits exact RH↔LH X-mirror equivariance (`0.0000` joint difference across all 22 Shadow Hand DOFs) so a single **5.11M-parameter** 4-layer `d_model=256` SDPA DiT AdaLN-Zero Transformer controls both hands in one batched MPS/CUDA ODE forward pass (`H=8` @ 40 Hz, anchor-consistent world-space chunk decoding, causal-confusion-free **120-D Finger-Aligned + Leap-Aware** canonical score + tactile/key-depth input, 2 online MuJoCo DAgger rounds). Trained on Apple MPS GPU across **316,648 canonical frames (66 minutes of bimanual piano across 59 multi-composer training songs from Conservatory + Legacy + `music21.corpus`)** (`outputs/mirror_v2_dataset.npz` → `outputs/flow_mirror_v2.pt`), achieving **0.750 Mean Unseen Zero-Shot 20 Hz F1** and **0.504 Mean ±50ms Onset F1** across 3 completely unseen songs (**0.882** on unseen *Official Twinkle*, **0.704** on unseen *Official Nocturne Op. 9/2*, **0.664** on unseen *Chopin Nocturne C# minor*, **0.934** in-dist on *Bach Minuet*) — **+0.200 above OmniPianist's published `0.550` zero-shot average**. Pure-NumPy `ConditionalFlowMatchingPolicy` preserved for zero-torch environments.
    - **Tactile-Feedback Context-Conditioned TD-MPC2 (`TDMPC2WorldModel`, `TDMPC2Planner`, `src/rl/world_model.py`)**: **1.18M-parameter** SimNorm encoder + **piece-invariant online tactile/proprioceptive System-ID context encoder** `c = g_theta({phys_obs, a, r, tactile})` + Test-Time Latent Context Adaptation (TTCA) + multi-step latent dynamics + Two-Hot SymLog distributional reward & 5-head CQL-regularized Q-ensemble + 10-D fingertip tactile force prediction head + calibrated-anchor trust-region MPPI planner. Pretrained across 60 multi-piece DR episodes and adapts online in **6 physical rollouts** with **zero hardcoded drift sign**, recovering **`0/44 → 43/44` (`97.7%`, `0` strays, `20 Hz F1 = 0.338`)** under `+65%` stiff / `-45%` gain / `+7.0mm` drift, **`8/44 → 38/44` (`0` strays)** on unseen opposite `-7.5mm` drift + `2.0×` damping, and **`18/32 → 32/32` (`100.0%`, `20 Hz F1 = 0.922`)** on unseen *Official Twinkle*.
 
 ## Installation & Quick Start (Unified `robopianist` CLI)
@@ -76,9 +76,9 @@ robopianist train-fingering --mxl-dir data/raw --out outputs/neural_fingering.pt
 # 6. Train a residual RL policy (pure NumPy ES, or --backend sb3):
 robopianist train-rl --iters 6 --pop 4 --out outputs/residual_policy.npz
 
-# 7. Generate 118k-frame Z2 mirror-equivariant 40Hz dataset, train zero-shot Flow Transformer + DAgger & TD-MPC2 (MPS/CUDA/CPU):
-robopianist dataset --mode mirror --all-builtin --full --max-sec 75 --hz 40 --workers 6 --out outputs/mirror_teacher_dataset.npz
-robopianist train-flow --dataset outputs/mirror_teacher_dataset.npz --backend torch --dagger-rounds 1 --out outputs/flow_mirror_transformer.pt
+# 7. Generate 316k-frame 62-piece Z2 mirror-v2 40Hz dataset, train zero-shot Flow Transformer v2 + DAgger & TD-MPC2 (MPS/CUDA/CPU):
+robopianist dataset --mode mirror --obs-version v2 --all-builtin --music21-corpus 40 --max-pieces 0 --full --max-sec 75 --hz 40 --workers 6 --out outputs/mirror_v2_dataset.npz
+robopianist train-flow --dataset outputs/mirror_v2_dataset.npz --backend torch --d-model 256 --layers 4 --heads 4 --gantry-weight 4.0 --epochs 40 --dagger-rounds 2 --dagger-pieces 10 --out outputs/flow_mirror_v2.pt
 robopianist bench-wm --backend torch --multi-piece --unseen-suite --rollouts 6 --out outputs/tdmpc2_world_model.pt
 
 # 8. Run full-length (--full) concert marathon stress tests, tune DP costs & build HTML showcase:
@@ -175,18 +175,18 @@ Render a synced Salamander Grand concert video with `robopianist render data/pro
 - **5-Piece Expressive Repertoire Dynamics & CC64 Pedaling (`Nocturne Op. 9/2`, `Moonlight`, `Clair de Lune`, `Ballade No. 1`, `Winter Wind`):** **Mean Blended Pearson `r = 0.829` (MAE `9.2`)**, **Mean Pure-Physical `r = 0.471` (MAE `20.5`)**, **Mean Physical CC64 Pedal IoU = `0.955`** (`0.908–1.000`).
 - **Zero-Lookahead Streaming MIDI / QWERTY Keyboard Teleop (`src/control/midi_teleop.py`, `robopianist teleop`):** strict online event-by-event MuJoCo execution with biomechanical `OnlineFingeringAssigner` + physical span-release guard achieves **40/42 (95.2%, 42.8 ms latency)** on *Bach Minuet in G* and **30/34 (88.2%, 45.0 ms latency)** on *Official Twinkle* with zero future lookahead.
 
-### Zero-Shot Neural Generalist: Z₂ Mirror-Equivariant Flow Matching Transformer (`python -m src.cli train-flow`)
+### Zero-Shot Neural Generalist: Z₂ Mirror-Equivariant Flow Matching Transformer v2 (`robopianist train-flow`)
 
-Pure neural closed-loop MuJoCo rollouts (no teacher FSM at test time) from a single **1.08M-param** Z₂ mirror-equivariant DiT Transformer (`H=8` @ 40 Hz, causal-confusion-free 109-D score + tactile/regime input, anchor-consistent world-space decoding) trained on 19 songs + 1 online DAgger round on Apple MPS GPU, evaluated on **3 completely unseen held-out pieces**:
+Pure neural closed-loop MuJoCo rollouts (no teacher FSM at test time) from a single **5.11M-param** 4-layer `d_model=256` Z₂ mirror-equivariant DiT Transformer (`H=8` @ 40 Hz, **120-D Finger-Aligned + Leap-Aware** causal-confusion-free score + tactile/key-depth input, anchor-consistent world-space decoding) trained on **59 multi-composer songs (316,648 frames / 66 min)** + 2 online DAgger rounds on Apple MPS GPU, evaluated on **3 completely unseen held-out pieces**:
 
-| Split | Piece | 20 Hz Frame F1 (`exec=1`) | 20 Hz Frame F1 (`k=1.2` ens) | ±50ms Onset F1 |
+| Split | Piece | v1 20 Hz F1 (19 songs, 109-D) | **v2 20 Hz F1 (59 songs, 120-D)** | **v2 ±50ms Onset F1** |
 | --- | --- | ---: | ---: | ---: |
-| In-Dist | Bach Minuet in G (BWV Anh. 114) | — | **0.921** | **0.758** |
-| In-Dist | Bach WTC I Prelude No. 1 (BWV 846) | — | **0.725** | 0.418 |
-| **Unseen Zero-Shot** | **RoboPianist Official: Twinkle (Rousseau)** | **0.833** | 0.806 | 0.400 |
-| **Unseen Zero-Shot** | **RoboPianist Official: Nocturne Op. 9/2** | **0.470** | **0.474** | 0.189 |
-| **Unseen Zero-Shot** | **Chopin Nocturne in C# minor** | **0.467** | 0.459 | 0.211 |
-| **Mean Unseen Zero-Shot (3 pieces)** | *vs. OmniPianist 0.550 zero-shot* | **0.590** | **0.580** | **0.264** |
+| In-Dist | Bach Minuet in G (BWV Anh. 114) | 0.921 | **0.934** | **0.757** |
+| In-Dist | Bach WTC I Prelude No. 1 (BWV 846) | 0.725 | **0.796** | **0.579** |
+| **Unseen Zero-Shot** | **RoboPianist Official: Twinkle (Rousseau)** | 0.833 | **0.882** (+0.049) | **0.684** |
+| **Unseen Zero-Shot** | **RoboPianist Official: Nocturne Op. 9/2** | 0.474 | **0.704** (+0.230) | **0.396** |
+| **Unseen Zero-Shot** | **Chopin Nocturne in C# minor** | 0.467 | **0.664** (+0.197) | **0.433** |
+| **Mean Unseen Zero-Shot (3 pieces)** | *vs. OmniPianist 0.550 zero-shot* | 0.590 | **0.750** (+0.160) | **0.504** |
 
 ### Sim-to-Real Adaptation: Tactile-Feedback Context-Conditioned TD-MPC2 (`python -m src.cli bench-wm --backend torch --multi-piece --unseen-suite`)
 
