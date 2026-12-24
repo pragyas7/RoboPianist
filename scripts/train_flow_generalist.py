@@ -40,6 +40,7 @@ from scripts.benchmark_ladder import CONSERVATORY_SUITE, LEGACY_SUITE, LadderEnt
 from scripts.confirm_play import _planned_notes
 from scripts.generate_dataset import (
     ACT_DIM_MIRROR,
+    _anchor_key_x,
     FINGER_JOINT_SUFFIXES,
     OBS_DIM_MIRROR_V2,
     apply_teacher_action,
@@ -81,6 +82,543 @@ def _command_world_action_direct(arm, act_world: np.ndarray) -> None:
     arm._command(gantry, joints)
 
 
+# ---------------------------------------------------------------------------
+# Fingering-free (v3) score-only utilities
+# ---------------------------------------------------------------------------
+# 128-D Z2-mirror canonical observation built from RAW score pitches/timings only (no DP
+# fingering, no gantry planner): tactile(5) + partner(3) + 5 pitch-ordered held/current note
+# slots (5*11) + next-cluster slots (5*4) + prev-cluster slots (5*3) + finger-free cluster
+# transport/leap context (22) + 2nd-next cluster lookahead (8).
+OBS_DIM_MIRROR_V3 = 8 + 5 * 11 + 5 * 4 + 5 * 3 + 22 + 8  # 128
+V3_DEFAULT_CHECKPOINT = "outputs/flow_mirror_v3_nofinger.pt"
+V3_DEFAULT_DATASET = "outputs/mirror_v3_nofinger_dataset.npz"
+
+
+class _DPFingeringCalled(RuntimeError):
+    pass
+
+
+class no_dp_fingering:
+    """Context manager that makes ANY `DPSolver.solve` call raise (proves fingering-free code paths)."""
+
+    def __enter__(self):
+        from src.fingering import dp_solver as _dps
+
+        self._cls = _dps.DPSolver
+        self._orig = self._cls.solve
+
+        def _forbidden(*_a, **_k):
+            raise _DPFingeringCalled("DPSolver.solve() was invoked inside a fingering-free (v3) code path")
+
+        self._cls.solve = _forbidden
+        return self
+
+    def __exit__(self, *exc):
+        self._cls.solve = self._orig
+        return False
+
+
+def prepare_score_only_events(entry: LadderEntry, full: bool = False) -> Tuple[List[dict], str]:
+    """`prepare_entry_events` WITHOUT the DP fingering solver: raw pitch/onset/duration events only.
+
+    Same parse -> window -> two-staff chord redistribution -> rolled-chord expansion pipeline, so
+    pitches/onsets are identical to the DP path, but every event carries NO `fingering`.
+    """
+    from src.fingering.dp_solver import expand_rolled_chords, redistribute_two_staff_chords
+    from src.ingest.parse_musicxml import extract_note_table, notes_to_events, parse_score
+
+    score = parse_score(entry.score_path)
+    events = [vars(e) for e in notes_to_events(extract_note_table(score))]
+    if not full and entry.window is not None:
+        t_lo, t_hi = entry.window
+        events = [e for e in events if t_lo <= e["onset_sec"] <= t_hi]
+        if events:
+            t0 = min(e["onset_sec"] for e in events)
+            for e in events:
+                e["onset_sec"] = e["onset_sec"] - t0 + 0.35
+    rh = [dict(e) for e in events if e["staff"] == 1]
+    lh = [dict(e) for e in events if e["staff"] == 2]
+    rh, lh, _ = redistribute_two_staff_chords(rh, lh)
+    if entry.roll_chords:
+        rh = expand_rolled_chords(rh, "right")
+        lh = expand_rolled_chords(lh, "left")
+    all_ev = sorted(rh + lh, key=lambda x: (x["onset_sec"], x["staff"]))
+    for e in all_ev:
+        e.pop("fingering", None)
+        e.pop("contacts", None)
+    hands = entry.hands
+    if hands == "both" and not lh:
+        hands = "right"
+    elif hands == "both" and not rh:
+        hands = "left"
+    return all_ev, hands
+
+
+def _event_pitch_durations(event: dict) -> Dict[int, float]:
+    durs: Dict[int, float] = {}
+    for note in event.get("notes") or []:
+        if "pitch_midi" in note:
+            durs[int(note["pitch_midi"])] = float(note.get("duration_sec", note.get("duration", 0.25)))
+    return durs
+
+
+def score_only_hand_notes(events: Sequence[dict], staff: int) -> List:
+    """Finger-agnostic note schedule for one hand straight from raw score events.
+
+    Ignores any `fingering` field (all notes get `finger=0`). Release capping mirrors
+    `schedule_notes` minus its finger-dependent rule: cut early only for same-pitch reuse or a
+    distant (>12 semitone) departure.
+    """
+    from src.control.gantry_planner import CHORD_WINDOW, MIN_HOLD, ScheduledNote
+
+    raw = []
+    for event in events:
+        if int(event.get("staff", 1)) != staff:
+            continue
+        durs = _event_pitch_durations(event)
+        onset = float(event.get("onset_sec", event.get("onset", 0.0)))
+        for p in event.get("pitches") or []:
+            pitch = int(p)
+            dur = max(0.04, durs.get(pitch, 0.20))
+            raw.append(ScheduledNote(pitch, 0, onset, onset + dur, staff=staff, velocity=80))
+    raw.sort(key=lambda n: (n.onset, n.pitch))
+    for i, note in enumerate(raw):
+        cap = note.release
+        for other in raw[i + 1 :]:
+            if abs(other.onset - note.onset) <= CHORD_WINDOW:
+                continue
+            gap = other.onset - note.onset
+            if other.onset > cap + 0.08:
+                break
+            if other.pitch == note.pitch or abs(other.pitch - note.pitch) > 12:
+                cap = min(cap, other.onset - min(0.045, max(0.022, gap * 0.25)))
+                break
+        if i == len(raw) - 1:
+            cap = max(cap, note.onset + MIN_HOLD)
+        note.release = max(note.onset + 0.025, cap)
+    return raw
+
+
+def score_reference_notes(events: Sequence[dict], hands: str) -> List[Tuple[int, float, float]]:
+    """Ground-truth `(pitch, onset, release)` for F1 from raw score events (no fingering needed)."""
+    staves = {1} if hands == "right" else ({2} if hands == "left" else {1, 2})
+    out = []
+    for event in events:
+        if int(event.get("staff", 1)) not in staves:
+            continue
+        onset = float(event.get("onset_sec", event.get("onset", 0.0)))
+        durs = _event_pitch_durations(event)
+        for p in event.get("pitches") or []:
+            out.append((int(p), onset, onset + durs.get(int(p), 0.25)))
+    out.sort(key=lambda x: (x[1], x[0]))
+    return out
+
+
+def init_arm_from_score(arm, notes: Sequence) -> float:
+    """Initial gantry pose + episode duration straight from raw score notes (no `init_run`).
+
+    Gantry `tx` centres the middle finger's rest offset over the first onset cluster's mean key
+    X; `ty` nominal; `tz` = TZ_HOVER with idle finger joints (starting at TZ_PRESS with idle
+    joints lets fingertips graze keys at t=0: +12 stray strikes on Twinkle). Duration = last
+    release + 0.28s (same tail as `init_run`).
+    """
+    first_on = float(notes[0].onset)
+    cl = [n for n in notes if abs(float(n.onset) - first_on) <= 0.03]
+    xs = [float(arm._key_box[n.pitch][0]) for n in cl if n.pitch in arm._key_box]
+    lo, hi = arm._joint_range[arm._gantry_map["tx"]]
+    tx = float(np.clip((float(np.mean(xs)) if xs else 0.5 * (lo + hi)) - arm._x_rest(3), lo, hi))
+    arm._gantry = np.array([tx, TY_NOMINAL, TZ_HOVER], dtype=float)
+    arm._joints = arm._idle_joints()
+    return float(max(float(n.release) for n in notes)) + 0.28
+
+
+def _init_hands_from_score(player, rh_notes, lh_notes) -> Tuple[list, List[float]]:
+    """Write score-derived initial states for active hands (parking idle ones). Returns (arms, durations)."""
+    active_arms, durs = [], []
+    if rh_notes:
+        durs.append(init_arm_from_score(player.rh, rh_notes))
+        player.rh.write_initial_state()
+        active_arms.append(player.rh)
+    elif player.lh is not None:
+        park_tx = float(player.rh._joint_range[player.rh._gantry_map["tx"]][1])
+        player.rh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
+        player.rh._joints = player.rh._idle_joints()
+        player.rh.write_initial_state()
+    if player.lh is not None:
+        if lh_notes:
+            durs.append(init_arm_from_score(player.lh, lh_notes))
+            player.lh.write_initial_state()
+            active_arms.append(player.lh)
+        else:
+            park_tx = float(player.lh._joint_range[player.lh._gantry_map["tx"]][0])
+            player.lh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
+            player.lh._joints = player.lh._idle_joints()
+            player.lh.write_initial_state()
+    return active_arms, durs
+
+
+def _mirror_obs_fn(obs_version: str):
+    if obs_version == "v3":
+        return extract_hand_mirror_v3_obs
+    return extract_hand_mirror_v2_obs if obs_version == "v2" else extract_hand_mirror_obs
+
+
+def _policy_hand_notes(events: Sequence[dict], staff: int, fingering_free: bool, arm=None) -> List:
+    """Note stream a mirror policy observes.
+
+    - v3 (fingering-free): raw score notes only (no DP fingering, no planner).
+    - v1/v2: the DP-fingered notes after the gantry planner's IK feasibility fit (`plan_clusters`:
+      drops/rolls unreachable chord notes), i.e. exactly the note stream v2 was trained on.
+      Feeding unfitted notes to v2 is an obs-distribution shift (Nocturne Op.9/2 onset F1
+      0.396 -> 0.224), so this is part of v2's input contract. No `init_run` / teacher FSM state.
+    """
+    if fingering_free:
+        return score_only_hand_notes(events, staff)
+    notes = schedule_notes(events, staff=staff)
+    if notes and arm is not None:
+        from src.control.gantry_planner import plan_clusters
+
+        notes = [n for cl, _, _ in plan_clusters(arm, notes) for n in cl]
+    return notes
+
+
+def build_mirror_v3_obs(
+    key_x: Dict[int, float],
+    key_black: Dict[int, bool],
+    notes: Sequence,
+    t: float,
+    s: float,
+    ax: float,
+    base8: np.ndarray,
+    depth_fn,
+) -> np.ndarray:
+    """Pure (sim-free) 128-D fingering-free canonical observation core.
+
+    `notes` must be sorted by `(onset, pitch)`; `n.finger` is NEVER read. Slots are ordered by
+    mirrored key position `s * x` (thumb->pinky side for both hands).
+    """
+    obs = np.zeros(OBS_DIM_MIRROR_V3, dtype=np.float32)
+    obs[0:8] = base8
+
+    def _kx(n) -> float:
+        return float(key_x.get(n.pitch, ax))
+
+    def _dx(n) -> float:
+        return float(np.clip(s * (_kx(n) - ax) * 5.0, -3.5, 3.5))
+
+    def _blk(n) -> float:
+        return 1.0 if key_black.get(n.pitch, False) else 0.0
+
+    def _cl_stats(cl):
+        xs = [_kx(n) for n in cl]
+        cx = float(np.mean(xs)) if xs else ax
+        dxs = [s * (x - ax) * 5.0 for x in xs] or [0.0]
+        bfrac = sum(_blk(n) for n in cl) / float(max(1, len(cl)))
+        return (
+            float(np.clip(s * (cx - ax) * 5.0, -3.5, 3.5)),
+            float(np.clip(min(dxs), -3.5, 3.5)),
+            float(np.clip(max(dxs), -3.5, 3.5)),
+            float(len(cl)) / 5.0,
+            float(bfrac),
+        )
+
+    def _canon(cl):
+        return sorted(cl, key=lambda n: (s * _kx(n), n.onset))[:5]
+
+    future = [n for n in notes if n.release >= t - 0.01]
+    past = [n for n in notes if n.release < t - 0.01]
+
+    curr_on = t + 1.5
+    curr_cl: list = []
+    held: list = []
+    nxt_cl: list = []
+    nxt2_cl: list = []
+    if future:
+        active = [n for n in future if n.onset <= t + 0.03]
+        ref_on = active[-1].onset if active else future[0].onset
+        curr_cl = [n for n in future if abs(n.onset - ref_on) <= 0.03]
+        curr_on = float(curr_cl[0].onset)
+        held = [n for n in future if n.onset <= ref_on + 0.03]
+        if len(held) > 5:
+            held = held[-5:]  # most recent onsets win
+        later = [n for n in future if n.onset > ref_on + 0.03]
+        if later:
+            n_on = later[0].onset
+            nxt_cl = [n for n in later if abs(n.onset - n_on) <= 0.03]
+            later2 = [n for n in later if n.onset > n_on + 0.03]
+            if later2:
+                n2_on = later2[0].onset
+                nxt2_cl = [n for n in later2 if abs(n.onset - n2_on) <= 0.03]
+
+    # [8:63] held / current notes (5 x 11)
+    held_c = _canon(held)
+    for i in range(5):
+        off = 8 + i * 11
+        if i < len(held_c):
+            cn = held_c[i]
+            dt_on = float(cn.onset - t)
+            dt_rel = float(cn.release - t)
+            obs[off + 0] = 1.0
+            obs[off + 1] = _dx(cn)
+            obs[off + 2] = _blk(cn)
+            obs[off + 3] = float(np.clip(dt_on, -0.5, 1.5))
+            obs[off + 4] = float(np.clip(dt_on * 5.0, -1.5, 2.0))
+            obs[off + 5] = float(np.clip(dt_rel, -0.15, 2.0))
+            obs[off + 6] = float(np.clip(dt_rel * 5.0, -1.0, 2.0))
+            obs[off + 7] = 1.0 if (cn.onset - 0.04 <= t <= cn.release) else 0.0
+            obs[off + 8] = 1.0 if (-0.045 <= (t - cn.onset) <= 0.065) else 0.0
+            obs[off + 9] = float(depth_fn(cn.pitch))
+            obs[off + 10] = float(np.clip(cn.velocity / 127.0, 0.1, 1.0))
+        else:
+            obs[off + 3] = 1.5
+            obs[off + 4] = 2.0
+            obs[off + 5] = 2.0
+            obs[off + 6] = 2.0
+
+    # [63:83] next cluster (5 x 4)
+    nxt_c = _canon(nxt_cl)
+    for i in range(5):
+        off = 63 + i * 4
+        if i < len(nxt_c):
+            nn = nxt_c[i]
+            obs[off + 0] = 1.0
+            obs[off + 1] = _dx(nn)
+            obs[off + 2] = _blk(nn)
+            obs[off + 3] = float(np.clip(nn.onset - t, 0.0, 2.0))
+        else:
+            obs[off + 3] = 2.0
+
+    # [83:98] previous (released) cluster (5 x 3)
+    prev_cl: list = []
+    if past:
+        p_ref = past[-1].onset
+        prev_cl = [n for n in past[-8:] if abs(n.onset - p_ref) <= 0.03]
+    prev_c = _canon(prev_cl)
+    for i in range(5):
+        off = 83 + i * 3
+        if i < len(prev_c):
+            pn = prev_c[i]
+            obs[off + 0] = 1.0
+            obs[off + 1] = _dx(pn)
+            obs[off + 2] = float(np.clip(t - pn.release, 0.0, 1.5))
+        else:
+            obs[off + 2] = 1.5
+
+    # [98:120] cluster transport & leap-phase context (finger means replaced by sizes)
+    c0 = 98
+    if curr_cl:
+        _, mn_dx, mx_dx, sz, bf = _cl_stats(curr_cl)
+        obs[c0 + 0] = mn_dx
+        obs[c0 + 1] = mx_dx
+        obs[c0 + 2] = float(np.clip(mx_dx - mn_dx, 0.0, 3.0))
+        obs[c0 + 3] = float(max(0, len(held) - len(curr_cl))) / 5.0
+        obs[c0 + 4] = bf
+        obs[c0 + 5] = sz
+        obs[c0 + 6] = float(np.clip((curr_on - t) * 5.0, -1.5, 2.0))
+        obs[c0 + 7] = float(np.clip(max(n.release for n in curr_cl) - t, -0.1, 2.0))
+        if nxt_cl:
+            ncx, nmn, _, nsz, nbf = _cl_stats(nxt_cl)
+            nxt_on = float(nxt_cl[0].onset)
+            obs[c0 + 15] = 1.0
+            obs[c0 + 16] = ncx
+            obs[c0 + 17] = nsz
+            obs[c0 + 18] = nmn
+            obs[c0 + 19] = nbf
+            obs[c0 + 20] = float(np.clip(nxt_on - t, 0.0, 2.0))
+            obs[c0 + 21] = float(np.clip((nxt_on - t) * 5.0, -1.5, 2.0))
+        else:
+            obs[c0 + 20] = 2.0
+            obs[c0 + 21] = 2.0
+    else:
+        obs[c0 + 6] = 2.0
+        obs[c0 + 7] = 2.0
+        obs[c0 + 20] = 2.0
+        obs[c0 + 21] = 2.0
+    if prev_cl:
+        pcx, pmn, _, psz, pbf = _cl_stats(prev_cl)
+        p_rel = max(n.release for n in prev_cl)
+        dt_since = max(0.0, float(t - p_rel))
+        dt_rem = max(0.0, float(curr_on - t))
+        obs[c0 + 8] = 1.0
+        obs[c0 + 9] = pcx
+        obs[c0 + 10] = psz
+        obs[c0 + 11] = pmn
+        obs[c0 + 12] = pbf
+        obs[c0 + 13] = float(np.clip(dt_since, 0.0, 1.5))
+        obs[c0 + 14] = float(np.clip(dt_since / max(0.02, dt_since + dt_rem), 0.0, 1.0))
+    else:
+        obs[c0 + 13] = 1.5
+        obs[c0 + 14] = 1.0
+
+    # [120:128] 2nd-next cluster lookahead
+    c1 = 120
+    if nxt2_cl:
+        cx2, mn2, mx2, sz2, bf2 = _cl_stats(nxt2_cl)
+        on2 = float(nxt2_cl[0].onset)
+        obs[c1 : c1 + 8] = [
+            1.0, cx2, mn2, mx2, bf2, sz2,
+            float(np.clip(on2 - t, 0.0, 2.0)),
+            float(np.clip((on2 - t) * 5.0, -1.5, 2.0)),
+        ]
+    else:
+        obs[c1 + 6] = 2.0
+        obs[c1 + 7] = 2.0
+    return obs
+
+
+def extract_hand_mirror_v3_obs(player, arm, hand_notes, other_arm, t: float) -> Tuple[np.ndarray, float, float]:
+    """Live-MuJoCo wrapper for the 128-D fingering-free obs (score notes must carry no fingering)."""
+    s = 1.0 if arm.hand == "right" else -1.0
+    d = player.data
+    cur_tx = float(d.qpos[arm._joint_q[arm._gantry_map["tx"]]])
+    cur_tz = float(d.qpos[arm._joint_q[arm._gantry_map["tz"]]])
+    ax = _anchor_key_x(player, hand_notes, t, cur_tx)
+    base8 = np.zeros(8, dtype=np.float32)
+    for f in range(1, 6):
+        sadr = player._touch_sensors.get(f"{arm.prefix}_touch_{f}")
+        if sadr is not None:
+            base8[f - 1] = float(np.tanh(float(d.sensordata[sadr]) * 0.2))
+    if other_arm is not None:
+        o_tx = float(d.qpos[other_arm._joint_q[other_arm._gantry_map["tx"]]])
+        o_tz = float(d.qpos[other_arm._joint_q[other_arm._gantry_map["tz"]]])
+        base8[5] = float(np.clip(s * (cur_tx - o_tx) * 2.0, -1.0, 3.0))
+        base8[6] = float(np.clip((o_tz - cur_tz) * 10.0, -2.0, 2.0))
+        base8[7] = 1.0 if any(
+            float(d.sensordata[player._touch_sensors[f"{other_arm.prefix}_touch_{f}"]]) > 0.1
+            for f in range(1, 6)
+            if f"{other_arm.prefix}_touch_{f}" in player._touch_sensors
+        ) else 0.0
+    else:
+        base8[5] = 2.0
+
+    def _depth(pitch: int) -> float:
+        qadr = player._key_q.get(pitch)
+        if qadr is None:
+            return 0.0
+        return float(np.clip(float(d.qpos[qadr]) * player._key_scale.get(pitch, 1.0) / KEY_DOWN, 0.0, 1.5))
+
+    key_x = {p: float(b[0]) for p, b in player._key_box.items()}
+    obs = build_mirror_v3_obs(key_x, player._key_black, hand_notes, t, s, ax, base8, _depth)
+    return obs, ax, s
+
+
+def _convert_v2_piece_to_v3(task):
+    """Worker: re-derive fingering-free v3 obs/anchors for one piece of the v2 dataset (sim-free)."""
+    (entry, obs_v2, act, anc_v2, sgn, stm, sample_hz, key_x, key_black) = task
+    from src.control.gantry_planner import ScheduledNote  # noqa: F401  (pickle safety)
+
+    events, _ = prepare_score_only_events(entry, full=False)
+    obs_v3 = np.zeros((len(obs_v2), OBS_DIM_MIRROR_V3), dtype=np.float32)
+    anc_v3 = np.zeros(len(obs_v2), dtype=np.float32)
+    n_anchor_match = 0
+    n_timing_match = 0
+
+    class _Geo:
+        pass
+
+    geo = _Geo()
+    geo._key_box = {p: (x, 0.0, 0.0) for p, x in key_x.items()}
+    for sid in np.unique(stm):
+        idx = np.where(stm == sid)[0]
+        s = float(sgn[idx[0]])
+        notes = score_only_hand_notes(events, 1 if s > 0 else 2)
+        for k, i in enumerate(idx):
+            t = k / float(sample_hz)
+            o2 = obs_v2[i]
+            ax2 = float(anc_v2[i])
+            slots = []
+            for f in range(5):
+                off = 8 + f * 18
+                if o2[off] > 0.5 and abs(o2[off + 1]) < 3.49:
+                    slots.append((ax2 + float(o2[off + 1]) / (5.0 * s), o2[off + 2] > 0.5, float(o2[off + 9])))
+
+            def _depth(pitch: int, _slots=slots) -> float:
+                kxp = key_x.get(pitch)
+                if kxp is None:
+                    return 0.0
+                bp = bool(key_black.get(pitch, False))
+                for sx, sb, dep in _slots:
+                    if sb == bp and abs(sx - kxp) < 0.003:
+                        return dep
+                return 0.0
+
+            ax3 = _anchor_key_x(geo, notes, t, float(act[i, 0]))
+            o3 = build_mirror_v3_obs(key_x, key_black, notes, t, s, ax3, o2[:8], _depth)
+            obs_v3[i] = o3
+            anc_v3[i] = ax3
+            n_anchor_match += int(abs(ax3 - ax2) < 1e-4)
+            n_timing_match += int(abs(float(o3[98 + 6]) - float(o2[98 + 6])) < 1e-4)
+    return obs_v3, anc_v3, n_anchor_match, n_timing_match
+
+
+def build_v3_dataset_from_v2(v2_path: str, out_path: str, max_sec: float = 75.0, workers: int = 8) -> str:
+    """Drop ALL fingering information from the v2 dataset: keep the exact same 316k teacher frames
+    and 25-D world-space action targets, but replace the finger-aligned 120-D obs (and anchors) by
+    the 128-D score-only obs recomputed from raw score pitches + the logged contact/key-depth state.
+    """
+    import concurrent.futures
+
+    t0 = time.perf_counter()
+    data = np.load(v2_path)
+    obs = data["obs"].astype(np.float32)
+    act = data["action"].astype(np.float32)
+    anc = data["anchor_x"].astype(np.float32)
+    sgn = data["mirror_sign"].astype(np.float32)
+    stm = data["stream_id"].astype(np.int32)
+    pid = data["piece_id"].astype(np.int32)
+    sample_hz = float(data["sample_hz"])
+    hp = HandPlayer()
+    key_x = {int(p): float(b[0]) for p, b in hp._key_box.items()}
+    key_black = {int(p): bool(v) for p, v in hp._key_black.items()}
+    del hp
+
+    tasks, order = [], []
+    for p in sorted(int(x) for x in np.unique(pid)):
+        ent = _resolve_entry_for_pid(data, p)
+        if ent is None:
+            raise RuntimeError(f"Cannot resolve score for piece_id={p}")
+        # Same effective entry as `record_mirror_trajectory(full=True, max_sec=...)` (roll_chords default)
+        ent = LadderEntry(ent.tier, ent.title, ent.score_path, ent.hands, (0.0, float(max_sec)))
+        m = np.where(pid == p)[0]
+        order.append(m)
+        tasks.append((ent, obs[m], act[m], anc[m], sgn[m], stm[m], sample_hz, key_x, key_black))
+
+    obs3 = np.zeros((len(obs), OBS_DIM_MIRROR_V3), dtype=np.float32)
+    anc3 = np.zeros(len(obs), dtype=np.float32)
+    a_match = t_match = 0
+    with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, workers)) as ex:
+        for m, (o3, a3, am, tm) in zip(order, ex.map(_convert_v2_piece_to_v3, tasks)):
+            obs3[m] = o3
+            anc3[m] = a3
+            a_match += am
+            t_match += tm
+    np.savez_compressed(
+        out_path,
+        mode=np.array("mirror"),
+        obs_version=np.array("v3"),
+        fingering_free=np.array(True),
+        source_dataset=np.array(v2_path),
+        obs=obs3,
+        action=act,
+        anchor_x=anc3,
+        mirror_sign=sgn,
+        stream_id=stm,
+        piece_id=pid,
+        piece_names=data["piece_names"],
+        score_paths=data["score_paths"],
+        sample_hz=data["sample_hz"],
+        full_length=data["full_length"],
+    )
+    print(
+        f"[v3 dataset] {len(obs3)} frames -> {out_path} in {time.perf_counter() - t0:.1f}s | "
+        f"alignment check vs v2: anchor_x identical on {a_match / len(obs3):.1%} of frames, "
+        f"current-cluster onset timing identical on {t_match / len(obs3):.1%} "
+        f"(residual = IK-dropped/rolled notes in the teacher's fitted plan)",
+        flush=True,
+    )
+    return out_path
+
+
 def play_with_flow_policy(
     events: Sequence[dict],
     policy_or_path: Union[ActionChunkFlowTransformer, str],
@@ -105,7 +643,7 @@ def play_with_flow_policy(
     )
     meta = getattr(policy, "meta", {}) or {}
     obs_version = str(meta.get("obs_version", "v2" if policy.obs_dim == OBS_DIM_MIRROR_V2 else "v1"))
-    drop_proprio = bool(meta.get("drop_proprio", obs_version != "v2" and policy.obs_dim < 160))
+    drop_proprio = bool(meta.get("drop_proprio", obs_version == "v1" and policy.obs_dim < 160))
     sample_hz = float(meta.get("sample_hz", sample_hz))
 
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -137,8 +675,11 @@ def play_with_flow_policy(
         lh_palm_gid = player._lh_palm_gid
         arm_dofs = player._arm_dofs
 
-    rh_notes = schedule_notes(events, staff=1)
-    lh_notes = schedule_notes(events, staff=2)
+    # Score -> per-hand note streams. v3 (fingering-free) never reads `fingering`; v2 uses the
+    # DP fingering already present in `events`. No teacher `init_run`/gantry planner either way.
+    fingering_free = obs_version == "v3"
+    rh_notes = _policy_hand_notes(events, 1, fingering_free, player.rh)
+    lh_notes = _policy_hand_notes(events, 2, fingering_free, player.lh)
     use_rh = bool(rh_notes) and hands in ("right", "both")
     use_lh = bool(lh_notes) and hands in ("left", "both") and player.lh is not None
     if not use_rh and not use_lh:
@@ -148,35 +689,8 @@ def play_with_flow_policy(
     if da_player is not None:
         da_player.arm_ctrl.reset()
 
-    durs: List[float] = []
-    active_arms = []
-    intended_flat = []
-    if use_rh:
-        fitted_rh, dr = player.rh.init_run(rh_notes)
-        rh_notes = [n for cl, _, _ in fitted_rh for n in cl]
-        intended_flat.extend(rh_notes)
-        player.rh.write_initial_state()
-        durs.append(dr)
-        active_arms.append(player.rh)
-    elif player.lh is not None:
-        park_tx = float(player.rh._joint_range[player.rh._gantry_map["tx"]][1])
-        player.rh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
-        player.rh._joints = player.rh._idle_joints()
-        player.rh.write_initial_state()
-
-    if use_lh and player.lh is not None:
-        fitted_lh, dl = player.lh.init_run(lh_notes)
-        lh_notes = [n for cl, _, _ in fitted_lh for n in cl]
-        intended_flat.extend(lh_notes)
-        player.lh.write_initial_state()
-        durs.append(dl)
-        active_arms.append(player.lh)
-    elif player.lh is not None:
-        park_tx = float(player.lh._joint_range[player.lh._gantry_map["tx"]][0])
-        player.lh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
-        player.lh._joints = player.lh._idle_joints()
-        player.lh.write_initial_state()
-
+    active_arms, durs = _init_hands_from_score(player, rh_notes if use_rh else None, lh_notes if use_lh else None)
+    intended_flat = (list(rh_notes) if use_rh else []) + (list(lh_notes) if use_lh else [])
     mujoco.mj_forward(player.model, player.data)
 
     for arm in active_arms:
@@ -248,7 +762,7 @@ def play_with_flow_policy(
     pedal_roll_frames: List[bool] = []
     hand_collisions = 0
 
-    obs_fn = extract_hand_mirror_v2_obs if obs_version == "v2" else extract_hand_mirror_obs
+    obs_fn = _mirror_obs_fn(obs_version)
     ctx_viewer = (
         player._open_viewer(viewer) if (viewer and da_player is None) else player._open_viewer(False)
     )
@@ -264,11 +778,11 @@ def play_with_flow_policy(
                 obs_lh, ax_lh = (None, 0.0)
                 if use_rh:
                     obs_rh, ax_rh, _ = obs_fn(player, player.rh, rh_notes, player.lh, t)
-                    if obs_version != "v2" and drop_proprio:
+                    if obs_version == "v1" and drop_proprio:
                         obs_rh = strip_proprio_mirror_obs(obs_rh)
                 if use_lh and player.lh is not None:
                     obs_lh, ax_lh, _ = obs_fn(player, player.lh, lh_notes, player.rh, t)
-                    if obs_version != "v2" and drop_proprio:
+                    if obs_version == "v1" and drop_proprio:
                         obs_lh = strip_proprio_mirror_obs(obs_lh)
                 act_rh, act_lh = ctrl.act_pair(obs_rh, ax_rh, obs_lh, ax_lh)
                 if act_rh is not None:
@@ -439,12 +953,56 @@ def rollout_mirror_policy_in_mujoco(
     hinged: bool = False,
     dual_arm: bool = False,
 ) -> Tuple[Dict[str, float], Optional[Dict[str, np.ndarray]]]:
-    """Closed-loop MuJoCo evaluation (and optional online DAgger collection) for Z2 mirror policy."""
+    """Closed-loop MuJoCo evaluation (and optional online DAgger collection) for Z2 mirror policy.
+
+    Evaluation never touches the kinematic teacher (`init_run`/gantry planner): initial gantry pose
+    and duration come from raw score notes. For `obs_version="v3"` (fingering-free) evaluation the
+    score is loaded WITHOUT the DP fingering solver, under a `no_dp_fingering()` guard that raises
+    if `DPSolver.solve` is reached. DAgger collection still runs the fingered teacher (training only).
+    """
+    fingering_free = obs_version == "v3"
+    if fingering_free and not collect_dagger:
+        with no_dp_fingering():
+            return _rollout_mirror_impl(
+                policy, entry, sample_hz, ode_steps, exec_steps, temporal_ensemble, ensemble_k,
+                collect_dagger, dagger_stream_base, max_sec, drop_proprio, obs_version, hinged, dual_arm,
+            )
+    return _rollout_mirror_impl(
+        policy, entry, sample_hz, ode_steps, exec_steps, temporal_ensemble, ensemble_k,
+        collect_dagger, dagger_stream_base, max_sec, drop_proprio, obs_version, hinged, dual_arm,
+    )
+
+
+def _rollout_mirror_impl(
+    policy, entry, sample_hz, ode_steps, exec_steps, temporal_ensemble, ensemble_k,
+    collect_dagger, dagger_stream_base, max_sec, drop_proprio, obs_version, hinged, dual_arm,
+):
+    fingering_free = obs_version == "v3"
     eff_entry = entry
     if max_sec is not None:
         eff_entry = LadderEntry(entry.tier, entry.title, entry.score_path, entry.hands, (0.0, float(max_sec)))
-    all_ev, hands = prepare_entry_events(eff_entry, full=False)
-    planned, _ = _planned_notes(all_ev, hands=hands)
+    if fingering_free and not collect_dagger:
+        all_ev, hands = prepare_score_only_events(eff_entry, full=False)
+        assert not any(e.get("fingering") for e in all_ev), "v3 eval events must carry no fingering"
+        planned_ref = score_reference_notes(all_ev, hands)
+    else:
+        # v1/v2 policies consume DP fingering; DAgger's shadow teacher needs it too.
+        all_ev, hands = prepare_entry_events(eff_entry, full=False)
+        planned, _ = _planned_notes(all_ev, hands=hands)
+        planned_ref = [(n.pitch, n.onset, n.release) for n in planned]
+
+    def _summ(f1m, n_strikes: int, collisions: int) -> Dict[str, float]:
+        hits = int(round(f1m.onset_recall * len(planned_ref)))
+        return {
+            "title": entry.title,
+            "frame_f1": f1m.frame_f1,
+            "onset_f1": f1m.onset_f1,
+            "strikes": n_strikes,
+            "planned": len(planned_ref),
+            "hits": hits,
+            "strays": max(0, n_strikes - hits),
+            "hand_collisions": collisions,
+        }
 
     if not collect_dagger and (hinged or dual_arm):
         res = play_with_flow_policy(
@@ -459,56 +1017,53 @@ def rollout_mirror_policy_in_mujoco(
             temporal_ensemble=temporal_ensemble,
             ensemble_k=ensemble_k,
         )
-        f1m = compute_robopianist_f1(
-            [(n.pitch, n.onset, n.release) for n in planned],
-            res.key_roll_20hz,
-            res.strikes,
-            fps=20.0,
-            onset_tol=0.050,
-        )
-        return (
-            {
-                "title": entry.title,
-                "frame_f1": f1m.frame_f1,
-                "onset_f1": f1m.onset_f1,
-                "strikes": len(res.strikes),
-                "planned": len(planned),
-                "hand_collisions": res.hand_collisions,
-            },
-            None,
-        )
-
-    rh_notes = schedule_notes(all_ev, staff=1)
-    lh_notes = schedule_notes(all_ev, staff=2)
+        f1m = compute_robopianist_f1(planned_ref, res.key_roll_20hz, res.strikes, fps=20.0, onset_tol=0.050)
+        return _summ(f1m, len(res.strikes), res.hand_collisions), None
 
     player = HandPlayer()
     mujoco.mj_resetData(player.model, player.data)
-    durs = []
-    use_rh = bool(rh_notes) and hands in ("right", "both")
-    use_lh = bool(lh_notes) and hands in ("left", "both") and player.lh is not None
-    active_arms = []
-    if use_rh:
-        fitted_rh, dr = player.rh.init_run(rh_notes)
-        rh_notes = [n for cl, _, _ in fitted_rh for n in cl]
-        player.rh.write_initial_state()
-        durs.append(dr)
-        active_arms.append(player.rh)
-    elif player.lh is not None:
-        park_tx = float(player.rh._joint_range[player.rh._gantry_map["tx"]][1])
-        player.rh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
-        player.rh._joints = player.rh._idle_joints()
-        player.rh.write_initial_state()
-    if use_lh and player.lh is not None:
-        fitted_lh, dl = player.lh.init_run(lh_notes)
-        lh_notes = [n for cl, _, _ in fitted_lh for n in cl]
-        player.lh.write_initial_state()
-        durs.append(dl)
-        active_arms.append(player.lh)
-    elif player.lh is not None:
-        park_tx = float(player.lh._joint_range[player.lh._gantry_map["tx"]][0])
-        player.lh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
-        player.lh._joints = player.lh._idle_joints()
-        player.lh.write_initial_state()
+    if collect_dagger:
+        # Training-only: shadow kinematic teacher (DP fingering + gantry planner) labels visited states.
+        rh_notes = schedule_notes(all_ev, staff=1)
+        lh_notes = schedule_notes(all_ev, staff=2)
+        use_rh = bool(rh_notes) and hands in ("right", "both")
+        use_lh = bool(lh_notes) and hands in ("left", "both") and player.lh is not None
+        durs = []
+        active_arms = []
+        if use_rh:
+            fitted_rh, dr = player.rh.init_run(rh_notes)
+            rh_notes = [n for cl, _, _ in fitted_rh for n in cl]
+            player.rh.write_initial_state()
+            durs.append(dr)
+            active_arms.append(player.rh)
+        elif player.lh is not None:
+            park_tx = float(player.rh._joint_range[player.rh._gantry_map["tx"]][1])
+            player.rh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
+            player.rh._joints = player.rh._idle_joints()
+            player.rh.write_initial_state()
+        if use_lh and player.lh is not None:
+            fitted_lh, dl = player.lh.init_run(lh_notes)
+            lh_notes = [n for cl, _, _ in fitted_lh for n in cl]
+            player.lh.write_initial_state()
+            durs.append(dl)
+            active_arms.append(player.lh)
+        elif player.lh is not None:
+            park_tx = float(player.lh._joint_range[player.lh._gantry_map["tx"]][0])
+            player.lh._gantry = np.array([park_tx, TY_NOMINAL, TZ_HOVER], dtype=float)
+            player.lh._joints = player.lh._idle_joints()
+            player.lh.write_initial_state()
+        if fingering_free:
+            # Student observes raw score notes only (teacher keeps its fitted, fingered plan).
+            rh_notes = score_only_hand_notes(all_ev, 1)
+            lh_notes = score_only_hand_notes(all_ev, 2)
+    else:
+        rh_notes = _policy_hand_notes(all_ev, 1, fingering_free, player.rh)
+        lh_notes = _policy_hand_notes(all_ev, 2, fingering_free, player.lh)
+        use_rh = bool(rh_notes) and hands in ("right", "both")
+        use_lh = bool(lh_notes) and hands in ("left", "both") and player.lh is not None
+        active_arms, durs = _init_hands_from_score(
+            player, rh_notes if use_rh else None, lh_notes if use_lh else None
+        )
     mujoco.mj_forward(player.model, player.data)
 
     # Crisp flexion tracking impedance matching teacher's strike/hold stiffness
@@ -544,6 +1099,9 @@ def rollout_mirror_policy_in_mujoco(
     held_down = set()
     strikes = []
     key_roll = []
+    hand_collisions = 0
+    rh_palm_gid = player._rh_palm_gid
+    lh_palm_gid = player._lh_palm_gid
 
     dag_rh_o, dag_rh_a, dag_rh_ax = [], [], []
     dag_lh_o, dag_lh_a, dag_lh_ax = [], [], []
@@ -571,10 +1129,10 @@ def rollout_mirror_policy_in_mujoco(
         if sub == 0:
             obs_rh, ax_rh = (None, 0.0)
             obs_lh, ax_lh = (None, 0.0)
-            obs_fn = extract_hand_mirror_v2_obs if obs_version == "v2" else extract_hand_mirror_obs
+            obs_fn = _mirror_obs_fn(obs_version)
             if use_rh:
                 obs_rh, ax_rh, _ = obs_fn(player, player.rh, rh_notes, player.lh, t)
-                if obs_version != "v2" and drop_proprio:
+                if obs_version == "v1" and drop_proprio:
                     obs_rh = strip_proprio_mirror_obs(obs_rh)
                 if collect_dagger:
                     dag_rh_o.append(obs_rh)
@@ -582,7 +1140,7 @@ def rollout_mirror_policy_in_mujoco(
                     dag_rh_ax.append(ax_rh)
             if use_lh and player.lh is not None:
                 obs_lh, ax_lh, _ = obs_fn(player, player.lh, lh_notes, player.rh, t)
-                if obs_version != "v2" and drop_proprio:
+                if obs_version == "v1" and drop_proprio:
                     obs_lh = strip_proprio_mirror_obs(obs_lh)
                 if collect_dagger:
                     dag_lh_o.append(obs_lh)
@@ -612,6 +1170,15 @@ def rollout_mirror_policy_in_mujoco(
             player.data.qfrc_applied[player._arm_dofs] = player.data.qfrc_bias[player._arm_dofs]
         mujoco.mj_step(player.model, player.data)
 
+        if rh_palm_gid >= 0 and lh_palm_gid >= 0 and player.data.ncon > 0:
+            for ci in range(player.data.ncon):
+                c = player.data.contact[ci]
+                if (c.geom1 == rh_palm_gid and c.geom2 == lh_palm_gid) or (
+                    c.geom1 == lh_palm_gid and c.geom2 == rh_palm_gid
+                ):
+                    hand_collisions += 1
+                    break
+
         for midi, qadr in player._key_q.items():
             depth = float(player.data.qpos[qadr]) * player._key_scale.get(midi, 1.0)
             if depth >= KEY_DOWN:
@@ -632,19 +1199,13 @@ def rollout_mirror_policy_in_mujoco(
         t += dt
 
     f1m = compute_robopianist_f1(
-        [(n.pitch, n.onset, n.release) for n in planned],
+        planned_ref,
         np.asarray(key_roll, dtype=bool),
         strikes,
         fps=20.0,
         onset_tol=0.050,
     )
-    metrics = {
-        "title": entry.title,
-        "frame_f1": f1m.frame_f1,
-        "onset_f1": f1m.onset_f1,
-        "strikes": len(strikes),
-        "planned": len(planned),
-    }
+    metrics = _summ(f1m, len(strikes), hand_collisions)
 
     dag_buf = None
     if collect_dagger:
@@ -854,15 +1415,35 @@ def main() -> None:
     parser.add_argument("--checkpoint", default=None, help="Path to saved `.pt` checkpoint for `--eval-only`.")
     parser.add_argument("--hinged", action="store_true", help="Evaluate closed-loop rollouts on hinged piano keys.")
     parser.add_argument("--dual-arm", action="store_true", help="Evaluate closed-loop rollouts on the 62-DOF dual-arm robot.")
+    parser.add_argument(
+        "--fingering-free",
+        "--v3",
+        dest="fingering_free",
+        action="store_true",
+        help=(
+            "Flow v3: train/eval a score-only policy with NO DP fingering input. Training converts a v2 "
+            "mirror dataset into 128-D fingering-free obs (cached at --v3-dataset); eval never calls DPSolver."
+        ),
+    )
+    parser.add_argument("--v3-dataset", default=V3_DEFAULT_DATASET, help="Cache path for the converted fingering-free dataset.")
+    parser.add_argument("--v3-max-sec", type=float, default=75.0, help="Per-piece window the v2 dataset was recorded with (--max-sec).")
+    parser.add_argument("--workers", type=int, default=8, help="Worker processes for v2->v3 dataset conversion.")
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
 
     if args.eval_only:
-        ckpt = args.checkpoint or args.out or "outputs/flow_mirror_v2.pt"
+        ckpt = args.checkpoint or args.out or (V3_DEFAULT_CHECKPOINT if args.fingering_free else "outputs/flow_mirror_v2.pt")
         pol = ActionChunkFlowTransformer.load(ckpt, device=args.device)
         meta = getattr(pol, "meta", {}) or {}
-        obs_ver = str(meta.get("obs_version", "v2" if pol.obs_dim == OBS_DIM_MIRROR_V2 else "v1"))
-        drop_p = bool(meta.get("drop_proprio", obs_ver != "v2" and pol.obs_dim < 160))
+        obs_ver = str(
+            meta.get(
+                "obs_version",
+                "v3" if pol.obs_dim == OBS_DIM_MIRROR_V3 else ("v2" if pol.obs_dim == OBS_DIM_MIRROR_V2 else "v1"),
+            )
+        )
+        if args.fingering_free and obs_ver != "v3":
+            raise SystemExit(f"--fingering-free requires a v3 checkpoint, got obs_version={obs_ver} ({ckpt})")
+        drop_p = bool(meta.get("drop_proprio", obs_ver == "v1" and pol.obs_dim < 160))
         s_hz = float(meta.get("sample_hz", 40.0))
         eval_entries = [
             ("In-Dist", CONSERVATORY_SUITE[1]),
@@ -873,8 +1454,8 @@ def main() -> None:
         ]
         tag = ("62-DOF Dual-Arm " if args.dual_arm else "Gantry ") + ("Hinged" if args.hinged else "Prismatic")
         print(f"\n=== Flow Transformer Eval-Only ({ckpt} | {tag} | obs={obs_ver}) ===")
-        print("| Split | Piece | 20Hz F1 | ±50ms Onset F1 | Strikes/Planned |")
-        print("| --- | --- | ---: | ---: | ---: |")
+        print("| Split | Piece | 20Hz F1 | ±50ms Onset F1 | Hits/Planned | Strays | Palm Collisions |")
+        print("| --- | --- | ---: | ---: | ---: | ---: | ---: |")
         u_f1s, u_of1s = [], []
         for split, ent in eval_entries:
             rm, _ = rollout_mirror_policy_in_mujoco(
@@ -894,7 +1475,7 @@ def main() -> None:
                 u_of1s.append(rm["onset_f1"])
             print(
                 f"| {split} | {rm['title']} | {rm['frame_f1']:.3f} | {rm['onset_f1']:.3f} | "
-                f"{rm['strikes']}/{rm['planned']} |",
+                f"{rm['hits']}/{rm['planned']} | {rm['strays']} | {rm['hand_collisions']} |",
                 flush=True,
             )
         if u_f1s:
@@ -903,6 +1484,20 @@ def main() -> None:
                 f"20Hz Frame F1 = {float(np.mean(u_f1s)):.3f}, ±50ms Onset F1 = {float(np.mean(u_of1s)):.3f}"
             )
         return
+
+    if args.fingering_free:
+        src = np.load(args.dataset)
+        src_ver = str(src["obs_version"]) if "obs_version" in src else "v1"
+        if src_ver == "v2":
+            if not os.path.exists(args.v3_dataset):
+                build_v3_dataset_from_v2(args.dataset, args.v3_dataset, max_sec=args.v3_max_sec, workers=args.workers)
+            args.dataset = args.v3_dataset
+        elif src_ver != "v3":
+            raise SystemExit(f"--fingering-free needs a v2 (or converted v3) mirror dataset, got obs_version={src_ver}")
+        if args.out is None:
+            args.out = V3_DEFAULT_CHECKPOINT
+        if os.path.abspath(args.out) == os.path.abspath("outputs/flow_mirror_v2.pt"):
+            raise SystemExit("Refusing to overwrite the v2 checkpoint with a fingering-free model.")
 
     data = np.load(args.dataset)
     mode = str(data["mode"]) if "mode" in data else "bimanual"
@@ -932,7 +1527,7 @@ def main() -> None:
                 "Use a `bimanual` dataset for `--backend numpy`."
             )
         obs_version = str(data["obs_version"]) if "obs_version" in data else ("v2" if obs.shape[1] == OBS_DIM_MIRROR_V2 else "v1")
-        drop_proprio = (not args.keep_proprio) and (obs_version != "v2")
+        drop_proprio = (not args.keep_proprio) and (obs_version == "v1")
         if drop_proprio and obs.shape[1] >= 162:
             obs = strip_proprio_mirror_obs(obs)
         anc = data["anchor_x"].astype(np.float32)
@@ -988,6 +1583,7 @@ def main() -> None:
         wall = time.perf_counter() - t0
         pol_meta = {
             "mode": "mirror",
+            "fingering_free": obs_version == "v3",
             "obs_version": obs_version,
             "sample_hz": sample_hz,
             "drop_proprio": drop_proprio,

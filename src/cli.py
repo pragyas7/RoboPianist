@@ -181,6 +181,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_flow.add_argument("--hinged", action="store_true")
     p_flow.add_argument("--dual-arm", action="store_true")
     p_flow.add_argument("--holdout", default=None)
+    p_flow.add_argument(
+        "--fingering-free", "--v3", dest="fingering_free", action="store_true",
+        help="Flow v3: score-only policy with no DP fingering input (train converts v2 dataset; eval never calls DPSolver).",
+    )
     p_flow.add_argument("--out", default=None)
 
     p_wm = sub.add_parser("bench-wm", help="Benchmark Base vs Model-Free RL vs Tactile-Context TD-MPC2.")
@@ -507,6 +511,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             flow_argv.append("--dual-arm")
         if args.holdout:
             flow_argv.extend(["--holdout", args.holdout])
+        if args.fingering_free:
+            flow_argv.append("--fingering-free")
         if args.out:
             flow_argv.extend(["--out", args.out])
         sys.argv = flow_argv
