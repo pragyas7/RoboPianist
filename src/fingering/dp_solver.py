@@ -354,8 +354,15 @@ def expand_rolled_chords(
 
 
 class DPSolver:
-    def __init__(self, hand: str = "right"):
+    def __init__(
+        self,
+        hand: str = "right",
+        neural_scorer: Optional[Any] = None,
+        neural_weight: float = 1.0,
+    ):
         self.hand = BiomechanicalHand(hand=hand)
+        self.neural_scorer = neural_scorer
+        self.neural_weight = float(neural_weight) if neural_scorer is not None else 0.0
 
     def _prune_chord(self, pitches: List[int]) -> List[int]:
         """If a chord has more than 5 notes, keep bass + top 4."""
@@ -407,6 +414,13 @@ class DPSolver:
             self.hand.static_cost(s, held_pitches=held_per_event[0])
             for s in layers[0]
         ]
+        if self.neural_scorer is not None and self.neural_weight > 0.0 and layers[0]:
+            empty_prev = [FingerState(tuple(), tuple())]
+            n_mat0 = self.neural_scorer.score_layer(empty_prev, layers[0], 0.30, hand=self.hand.hand)
+            first_costs = [
+                float(c) + self.neural_weight * float(n_mat0[0, ci])
+                for ci, c in enumerate(first_costs)
+            ]
         cost_layers.append(first_costs)
         parent_layers.append([-1] * len(layers[0]))
 
@@ -428,7 +442,13 @@ class DPSolver:
             curr_costs: List[float] = []
             curr_parents: List[int] = []
 
-            for curr_state in curr_layer:
+            neural_mat = (
+                self.neural_scorer.score_layer(prev_layer, curr_layer, dt, hand=self.hand.hand)
+                if (self.neural_scorer is not None and self.neural_weight > 0.0)
+                else None
+            )
+
+            for ci, curr_state in enumerate(curr_layer):
                 min_c = float("inf")
                 best_p = -1
                 best_shift = float("inf")
@@ -440,6 +460,8 @@ class DPSolver:
                     if prev_costs[j] == float("inf"):
                         continue
                     trans_cost = self.hand.transition_cost(prev_state, curr_state, dt)
+                    if neural_mat is not None:
+                        trans_cost += self.neural_weight * float(neural_mat[j, ci])
                     total = prev_costs[j] + trans_cost + node_cost
                     shift = _finger_shift(prev_state, curr_state)
 

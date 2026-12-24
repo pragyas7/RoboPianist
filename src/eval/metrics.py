@@ -511,3 +511,102 @@ def compute_robopianist_f1(
         num_planned=len(sorted_planned),
         num_strikes=len(sorted_strikes),
     )
+
+
+# Published literature baselines on Nakamura PIG Dataset (Information Sciences 2020; ISMIR 2022)
+PUBLISHED_PIG_BASELINES: List[Dict[str, Any]] = [
+    {"method": "Nakamura 2nd-order FHMM (2020)", "m_gen": 64.5, "m_high": 70.1, "m_soft": 78.4, "m_rec": 79.5},
+    {"method": "DeepFingering BiLSTM (Guan et al., 2022)", "m_gen": 65.2, "m_high": None, "m_soft": None, "m_rec": None},
+    {"method": "ArGNN (Ramoneda et al., ISMIR 2022)", "m_gen": 71.2, "m_high": 76.9, "m_soft": 83.8, "m_rec": None},
+]
+
+
+@dataclass
+class PIGMultiAnnotatorMetrics:
+    """Official Nakamura et al. (2020) multi-annotator PIG fingering metrics."""
+
+    m_gen: float   # General Match Rate (mean across human pianists)
+    m_high: float  # Highest Match Rate (max across human pianists)
+    m_soft: float  # Soft Match Rate (matches at least one human pianist per note)
+    m_rec: float   # Recombination Match Rate (DP best path across pianists, switch cost = 1)
+    num_notes: int
+    num_annotators: int
+
+
+def compute_pig_multi_annotator_metrics(
+    pred_fingers: List[Optional[int]],
+    gt_annotators: List[List[Optional[int]]],
+) -> PIGMultiAnnotatorMetrics:
+    """Compute official Nakamura PIG multi-annotator metrics `(M_gen, M_high, M_soft, M_rec)`.
+
+    Args:
+        pred_fingers: Predicted finger sequence of length N (1..5 or None).
+        gt_annotators: List of P human pianist ground-truth sequences of length N.
+            Positions where an annotator has `None` are ignored for that annotator.
+    """
+    valid_gts = [g for g in gt_annotators if g]
+    if not pred_fingers or not valid_gts:
+        return PIGMultiAnnotatorMetrics(0.0, 0.0, 0.0, 0.0, 0, 0)
+
+    n = min(len(pred_fingers), min(len(g) for g in valid_gts))
+    if n == 0:
+        return PIGMultiAnnotatorMetrics(0.0, 0.0, 0.0, 0.0, 0, len(valid_gts))
+
+    # Filter to positions where at least one annotator provided a ground-truth finger
+    idxs = [i for i in range(n) if any(g[i] is not None for g in valid_gts)]
+    if not idxs:
+        return PIGMultiAnnotatorMetrics(0.0, 0.0, 0.0, 0.0, 0, len(valid_gts))
+
+    # 1) M_gen and M_high
+    per_ann_accs: List[float] = []
+    for g in valid_gts:
+        comp = 0
+        exact = 0
+        for i in idxs:
+            if g[i] is None:
+                continue
+            comp += 1
+            if pred_fingers[i] is not None and int(pred_fingers[i]) == int(g[i]):
+                exact += 1
+        if comp > 0:
+            per_ann_accs.append(exact / comp)
+
+    m_gen = sum(per_ann_accs) / len(per_ann_accs) if per_ann_accs else 0.0
+    m_high = max(per_ann_accs) if per_ann_accs else 0.0
+
+    # 2) M_soft: note matches if ANY annotator agrees
+    soft_hits = 0
+    for i in idxs:
+        pf = pred_fingers[i]
+        if pf is not None and any(g[i] is not None and int(g[i]) == int(pf) for g in valid_gts):
+            soft_hits += 1
+    m_soft = soft_hits / len(idxs)
+
+    # 3) M_rec: Nakamura (2020) recombination match rate with annotator-switch penalty = 1
+    P = len(valid_gts)
+    if P == 1:
+        m_rec = m_gen
+    else:
+        dp = [
+            1.0 if (pred_fingers[idxs[0]] is not None and valid_gts[p][idxs[0]] is not None and int(pred_fingers[idxs[0]]) == int(valid_gts[p][idxs[0]])) else 0.0
+            for p in range(P)
+        ]
+        for i in idxs[1:]:
+            pf = pred_fingers[i]
+            nxt = [0.0] * P
+            best_prev = max(dp)
+            for p in range(P):
+                hit = 1.0 if (pf is not None and valid_gts[p][i] is not None and int(pf) == int(valid_gts[p][i])) else 0.0
+                # Stay on same pianist (0 switch penalty) vs switch from best other pianist (-1.0)
+                nxt[p] = hit + max(dp[p], best_prev - 1.0)
+            dp = nxt
+        m_rec = max(0.0, max(dp)) / len(idxs)
+
+    return PIGMultiAnnotatorMetrics(
+        m_gen=m_gen,
+        m_high=m_high,
+        m_soft=m_soft,
+        m_rec=m_rec,
+        num_notes=len(idxs),
+        num_annotators=P,
+    )
