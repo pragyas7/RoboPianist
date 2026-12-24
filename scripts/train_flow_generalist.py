@@ -41,8 +41,10 @@ from scripts.confirm_play import _planned_notes
 from scripts.generate_dataset import (
     ACT_DIM_MIRROR,
     FINGER_JOINT_SUFFIXES,
+    OBS_DIM_MIRROR_V2,
     apply_teacher_action,
     extract_hand_mirror_obs,
+    extract_hand_mirror_v2_obs,
     extract_hand_world_action,
     extract_teacher_action,
     extract_teacher_obs,
@@ -88,6 +90,7 @@ def rollout_mirror_policy_in_mujoco(
     dagger_stream_base: int = 0,
     max_sec: Optional[float] = None,
     drop_proprio: bool = True,
+    obs_version: str = "v1",
 ) -> Tuple[Dict[str, float], Optional[Dict[str, np.ndarray]]]:
     """Closed-loop MuJoCo evaluation (and optional online DAgger collection) for Z2 mirror policy."""
     eff_entry = entry
@@ -188,17 +191,18 @@ def rollout_mirror_policy_in_mujoco(
         if sub == 0:
             obs_rh, ax_rh = (None, 0.0)
             obs_lh, ax_lh = (None, 0.0)
+            obs_fn = extract_hand_mirror_v2_obs if obs_version == "v2" else extract_hand_mirror_obs
             if use_rh:
-                obs_rh, ax_rh, _ = extract_hand_mirror_obs(player, player.rh, rh_notes, player.lh, t)
-                if drop_proprio:
+                obs_rh, ax_rh, _ = obs_fn(player, player.rh, rh_notes, player.lh, t)
+                if obs_version != "v2" and drop_proprio:
                     obs_rh = strip_proprio_mirror_obs(obs_rh)
                 if collect_dagger:
                     dag_rh_o.append(obs_rh)
                     dag_rh_a.append(extract_hand_world_action(player.rh))
                     dag_rh_ax.append(ax_rh)
             if use_lh and player.lh is not None:
-                obs_lh, ax_lh, _ = extract_hand_mirror_obs(player, player.lh, lh_notes, player.rh, t)
-                if drop_proprio:
+                obs_lh, ax_lh, _ = obs_fn(player, player.lh, lh_notes, player.rh, t)
+                if obs_version != "v2" and drop_proprio:
                     obs_lh = strip_proprio_mirror_obs(obs_lh)
                 if collect_dagger:
                     dag_lh_o.append(obs_lh)
@@ -463,6 +467,7 @@ def main() -> None:
     parser.add_argument("--keep-proprio", action="store_true", help="Keep raw self-qpos/qvel in mirror obs (disabled by default to prevent causal confusion).")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--ensemble-k", type=float, default=1.2)
+    parser.add_argument("--gantry-weight", type=float, default=3.5)
     parser.add_argument("--no-ensemble", action="store_true")
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
@@ -489,7 +494,8 @@ def main() -> None:
     t0 = time.perf_counter()
 
     if mode == "mirror":
-        drop_proprio = not args.keep_proprio
+        obs_version = str(data["obs_version"]) if "obs_version" in data else ("v2" if obs.shape[1] == OBS_DIM_MIRROR_V2 else "v1")
+        drop_proprio = (not args.keep_proprio) and (obs_version != "v2")
         if drop_proprio and obs.shape[1] >= 162:
             obs = strip_proprio_mirror_obs(obs)
         anc = data["anchor_x"].astype(np.float32)
@@ -536,6 +542,7 @@ def main() -> None:
             batch_size=args.batch_size,
             lr=args.lr,
             obs_noise_std=args.obs_noise,
+            gantry_loss_weight=args.gantry_weight,
             obs_val=obs_va_c,
             act_val=act_va_c,
             log_every=5,
@@ -585,6 +592,7 @@ def main() -> None:
                     collect_dagger=True,
                     dagger_stream_base=next_stream,
                     drop_proprio=drop_proprio,
+                    obs_version=obs_version,
                 )
                 next_stream += 4
                 if dbuf is not None:
@@ -608,6 +616,7 @@ def main() -> None:
                 batch_size=args.batch_size,
                 lr=args.lr * 0.4,
                 obs_noise_std=args.obs_noise * 0.5,
+                gantry_loss_weight=args.gantry_weight,
                 obs_val=obs_va_c,
                 act_val=act_va_c,
                 resume=True,
@@ -638,6 +647,7 @@ def main() -> None:
                 temporal_ensemble=not args.no_ensemble,
                 ensemble_k=args.ensemble_k,
                 drop_proprio=drop_proprio,
+                obs_version=obs_version,
             )
             print(
                 f"| In-Dist | {r_in['title']} | {r_in['frame_f1']:.3f} | {r_in['onset_f1']:.3f} | "
@@ -657,6 +667,7 @@ def main() -> None:
                 temporal_ensemble=not args.no_ensemble,
                 ensemble_k=args.ensemble_k,
                 drop_proprio=drop_proprio,
+                obs_version=obs_version,
             )
             unseen_f1s.append(r_un["frame_f1"])
             unseen_of1s.append(r_un["onset_f1"])

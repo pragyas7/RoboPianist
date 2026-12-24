@@ -28,27 +28,40 @@ from src.eval.metrics import compute_robopianist_f1
 
 # (CONSERVATORY_SUITE index, full_length)
 DUAL_ARM_BENCH_PIECES: List[Tuple[int, bool]] = [
-    (4, False),  # RoboPianist Official: Twinkle (Rousseau)
-    (5, False),  # RoboPianist Official: Nocturne Op. 9/2
-    (1, True),   # Bach Minuet in G (BWV Anh. 114) — FULL 204 notes
-    (0, False),  # Bach WTC I Prelude No. 1 (BWV 846)
-    (2, False),  # Mozart Sonata in C (K. 545, mvt 1)
-    (3, False),  # Beethoven Fur Elise (WoO 59)
+    (4, False),   # RoboPianist Official: Twinkle (Rousseau)
+    (5, False),   # RoboPianist Official: Nocturne Op. 9/2
+    (1, True),    # Bach Minuet in G (BWV Anh. 114) — FULL 204 notes
+    (0, False),   # Bach WTC I Prelude No. 1 (BWV 846)
+    (2, False),   # Mozart Sonata in C (K. 545, mvt 1)
+    (3, False),   # Beethoven Fur Elise (WoO 59)
+]
+
+DUAL_ARM_TIER3_PIECES: List[Tuple[int, bool]] = [
+    (10, False),  # Liszt Liebestraum No. 3
+    (12, False),  # Chopin Revolutionary Etude Op. 10/12
+    (14, False),  # Liszt La Campanella (Paganini No. 3)
+    (15, False),  # Tchaikovsky/Pletnev Pas de Deux (3-staff)
 ]
 
 
-def run_dual_arm_benchmark(json_out: str = "outputs/dual_arm_bench.json") -> dict:
-    player = DualArmConcertPlayer()
+def run_dual_arm_benchmark(
+    json_out: str = "outputs/dual_arm_bench.json",
+    include_tier3: bool = False,
+    hinged: bool = False,
+) -> dict:
+    player = DualArmConcertPlayer(hinged=hinged)
+    pieces_spec = list(DUAL_ARM_BENCH_PIECES) + (list(DUAL_ARM_TIER3_PIECES) if include_tier3 else [])
     results: List[dict] = []
     t_start = time.perf_counter()
 
+    label = "62-DOF Dual-Arm Hinged-Key" if hinged else "62-DOF Dual-Arm Robot"
     print(
-        "| Piece (62-DOF Dual-Arm Robot) | Hits | Hit % | 20Hz F1 | ±50ms F1 | "
+        f"| Piece ({label}) | Hits | Hit % | 20Hz F1 | CC64 F1 | ±50ms F1 | "
         "Strays | Wrist RMS (R/L) | Ori RMS (R/L) | Min Sep (W/E) | Palm/FCol | LimV | Wall |"
     )
-    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
 
-    for idx, full in DUAL_ARM_BENCH_PIECES:
+    for idx, full in pieces_spec:
         entry = CONSERVATORY_SUITE[idx]
         ev, hands = prepare_entry_events(entry, full=full)
         t0 = time.perf_counter()
@@ -57,21 +70,35 @@ def run_dual_arm_benchmark(json_out: str = "outputs/dual_arm_bench.json") -> dic
 
         planned, _ = _planned_notes(ev, hands=hands)
         matched, _, _ = _match(planned, res.play.strikes)
+        ref_triples = [(n.pitch, n.onset, n.release) for n in planned]
         f1 = compute_robopianist_f1(
-            [(n.pitch, n.onset, n.release) for n in planned],
+            ref_triples,
             res.play.key_roll_20hz,
             res.play.strikes,
             fps=20.0,
             onset_tol=0.050,
         )
+        f1_ped = (
+            compute_robopianist_f1(
+                ref_triples,
+                res.play.sounding_roll_20hz,
+                res.play.strikes,
+                fps=20.0,
+                onset_tol=0.050,
+            )
+            if res.play.sounding_roll_20hz is not None
+            else f1
+        )
         pct = 100.0 * len(matched) / max(1, len(planned))
         tag = f"{entry.title} (full)" if full else entry.title
         row = {
             "title": tag,
+            "tier": entry.tier,
             "matched": len(matched),
             "planned": len(planned),
             "hit_pct": round(pct, 2),
             "frame_f1_20hz": round(f1.frame_f1, 4),
+            "pedal_f1_20hz": round(f1_ped.frame_f1, 4),
             "onset_f1_50ms": round(f1.onset_f1, 4),
             "strays": len(res.play.strays),
             "rh_wrist_rms_mm": round(res.rh_wrist_rms_mm, 2),
@@ -89,7 +116,7 @@ def run_dual_arm_benchmark(json_out: str = "outputs/dual_arm_bench.json") -> dic
         results.append(row)
         print(
             f"| {tag} | {len(matched)}/{len(planned)} | {pct:.1f}% | {f1.frame_f1:.3f} | "
-            f"{f1.onset_f1:.3f} | {len(res.play.strays)} | "
+            f"{f1_ped.frame_f1:.3f} | {f1.onset_f1:.3f} | {len(res.play.strays)} | "
             f"{res.rh_wrist_rms_mm:.1f}/{res.lh_wrist_rms_mm:.1f}mm | "
             f"{res.rh_ori_rms_deg:.2f}/{res.lh_ori_rms_deg:.2f}° | "
             f"{res.min_wrist_sep_mm:.0f}/{res.min_elbow_sep_mm:.0f}mm | "
@@ -104,22 +131,26 @@ def run_dual_arm_benchmark(json_out: str = "outputs/dual_arm_bench.json") -> dic
     tot_palm = sum(r["palm_collisions"] for r in results)
     tot_lv = sum(r["joint_limit_violations"] for r in results)
     mean_f1 = sum(r["frame_f1_20hz"] for r in results) / max(1, len(results))
+    mean_pf1 = sum(r["pedal_f1_20hz"] for r in results) / max(1, len(results))
     mean_of1 = sum(r["onset_f1_50ms"] for r in results) / max(1, len(results))
     wall_tot = time.perf_counter() - t_start
 
     print(
-        f"\n62-DOF DUAL-ARM TOTAL across {len(results)} pieces: "
+        f"\n{label.upper()} TOTAL across {len(results)} pieces: "
         f"{tot_m}/{tot_p} notes ({100.0 * tot_m / max(1, tot_p):.2f}%), "
-        f"Mean 20Hz F1={mean_f1:.3f}, Mean ±50ms F1={mean_of1:.3f}, "
+        f"Mean 20Hz F1={mean_f1:.3f} (CC64={mean_pf1:.3f}), Mean ±50ms F1={mean_of1:.3f}, "
         f"strays={tot_s}, palm_collisions={tot_palm}, limit_violations={tot_lv} (wall={wall_tot:.1f}s)"
     )
 
     payload = {
         "robot_dofs": int(len(player.arm_ctrl.robot_dofs)),
+        "hinged_keys": bool(hinged),
+        "include_tier3": bool(include_tier3),
         "total_matched": tot_m,
         "total_planned": tot_p,
         "overall_hit_pct": round(100.0 * tot_m / max(1, tot_p), 2),
         "mean_frame_f1_20hz": round(mean_f1, 4),
+        "mean_pedal_f1_20hz": round(mean_pf1, 4),
         "mean_onset_f1_50ms": round(mean_of1, 4),
         "total_strays": tot_s,
         "total_palm_collisions": tot_palm,
@@ -138,8 +169,10 @@ def run_dual_arm_benchmark(json_out: str = "outputs/dual_arm_bench.json") -> dic
 def main() -> None:
     parser = argparse.ArgumentParser(description="Benchmark full piano pieces on true 62-DOF dual-arm hardware.")
     parser.add_argument("--json-out", default="outputs/dual_arm_bench.json")
+    parser.add_argument("--tier3", action="store_true", help="Also include 4 Tier 3 virtuoso concert pieces.")
+    parser.add_argument("--hinged", action="store_true", help="Use 62-DOF back-pivoted hinged-key piano scene.")
     args = parser.parse_args()
-    run_dual_arm_benchmark(json_out=args.json_out)
+    run_dual_arm_benchmark(json_out=args.json_out, include_tier3=args.tier3, hinged=args.hinged)
 
 
 if __name__ == "__main__":

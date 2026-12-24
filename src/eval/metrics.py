@@ -610,3 +610,120 @@ def compute_pig_multi_annotator_metrics(
         num_notes=len(idxs),
         num_annotators=P,
     )
+
+
+@dataclass
+class DynamicsMetrics:
+    """Quantitative expressive dynamics & physical key-strike velocity accuracy metrics."""
+
+    num_matched: int
+    score_vel_range: float
+    blended_vel_mae: float
+    blended_pearson_r: float
+    phys_vel_mae: float
+    phys_pearson_r: float
+    phys_vel_range: float
+    dynamic_range_ratio: float
+    pedal_iou: float
+
+
+def _pearson_r(xs: List[float], ys: List[float]) -> float:
+    n = len(xs)
+    if n < 2:
+        return 0.0
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    vx = sum((x - mx) ** 2 for x in xs)
+    vy = sum((y - my) ** 2 for y in ys)
+    if vx <= 1e-12 or vy <= 1e-12:
+        return 0.0
+    cov = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    return float(cov / math.sqrt(vx * vy))
+
+
+def compute_pedal_iou(
+    ref_intervals: List[Tuple[float, float]],
+    meas_intervals: List[Tuple[float, float]],
+    dt: float = 0.02,
+) -> float:
+    """Compute temporal IoU between reference and physically measured sustain-pedal intervals."""
+    if not ref_intervals and not meas_intervals:
+        return 1.0
+    if not ref_intervals or not meas_intervals:
+        return 0.0
+    t_end = max(
+        max((b for _, b in ref_intervals), default=0.0),
+        max((b for _, b in meas_intervals), default=0.0),
+    )
+    n_bins = max(1, int(math.ceil(t_end / dt)))
+    inter = 0
+    union = 0
+    for k in range(n_bins):
+        t = (k + 0.5) * dt
+        r_on = any(a <= t <= b for a, b in ref_intervals)
+        m_on = any(a <= t <= b for a, b in meas_intervals)
+        if r_on and m_on:
+            inter += 1
+        if r_on or m_on:
+            union += 1
+    return float(inter / max(1, union))
+
+
+def compute_dynamics_metrics(
+    planned_notes: List[Tuple[float, int, int]],
+    strike_events: List[Tuple[float, int, int, float]],
+    phys_strike_events: Optional[List[Tuple[float, int, int, float]]] = None,
+    ref_pedal: Optional[List[Tuple[float, float]]] = None,
+    meas_pedal: Optional[List[Tuple[float, float]]] = None,
+    match_tol_sec: float = 0.15,
+) -> DynamicsMetrics:
+    """Match planned `(onset_sec, pitch, score_vel)` against played & pure-physical strike velocities."""
+    used = set()
+    s_vels: List[float] = []
+    b_vels: List[float] = []
+    p_vels: List[float] = []
+
+    phys_list = phys_strike_events if phys_strike_events else strike_events
+    for onset, pitch, s_vel in sorted(planned_notes, key=lambda x: (x[0], x[1])):
+        best_i = None
+        best_dt = match_tol_sec + 1.0
+        for i, (st, pm, _, _) in enumerate(strike_events):
+            if i in used or int(pm) != int(pitch):
+                continue
+            dt_err = abs(float(st) - float(onset))
+            if dt_err <= match_tol_sec and dt_err < best_dt:
+                best_dt = dt_err
+                best_i = i
+        if best_i is None:
+            continue
+        used.add(best_i)
+        s_vels.append(float(s_vel))
+        b_vels.append(float(strike_events[best_i][2]))
+        p_vels.append(float(phys_list[best_i][2]) if best_i < len(phys_list) else float(strike_events[best_i][2]))
+
+    n = len(s_vels)
+    if n == 0:
+        return DynamicsMetrics(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    b_mae = sum(abs(a - b) for a, b in zip(s_vels, b_vels)) / n
+    p_mae = sum(abs(a - b) for a, b in zip(s_vels, p_vels)) / n
+    s_rng = max(s_vels) - min(s_vels)
+    p_rng = max(p_vels) - min(p_vels)
+    ratio = (p_rng / s_rng) if s_rng > 1e-6 else 1.0
+    p_iou = (
+        compute_pedal_iou(ref_pedal or [], meas_pedal or [])
+        if (ref_pedal is not None or meas_pedal is not None)
+        else 1.0
+    )
+
+    return DynamicsMetrics(
+        num_matched=n,
+        score_vel_range=s_rng,
+        blended_vel_mae=b_mae,
+        blended_pearson_r=_pearson_r(s_vels, b_vels),
+        phys_vel_mae=p_mae,
+        phys_pearson_r=_pearson_r(s_vels, p_vels),
+        phys_vel_range=p_rng,
+        dynamic_range_ratio=ratio,
+        pedal_iou=p_iou,
+    )

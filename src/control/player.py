@@ -89,6 +89,19 @@ from src.planning.kinematics import resolve_model_path
 FINGER_ACTUATORS: Dict[int, List[Tuple[str, object]]] = _finger_actuators("rh")
 
 
+def calibrate_physical_velocity(kv_phys: float, is_black: bool) -> int:
+    """Map raw MuJoCo key impact velocity `|qvel[k_midi]| * scale` (m/s) to MIDI [20, 127].
+
+    White and black keys have distinct lever heights (0mm vs +20mm) and impact speeds,
+    so—matching real digital grand pianos—each key class uses its own linear physical sensor gain.
+    """
+    if is_black:
+        v = 28.0 + (kv_phys - 0.214) * 170.0
+    else:
+        v = 28.0 + (kv_phys - 1.950) * 66.0
+    return int(np.clip(round(v), 20, 127))
+
+
 @dataclass
 class PlayResult:
     peaks: Dict[int, float]
@@ -104,6 +117,8 @@ class PlayResult:
     final_strike_lead: float = STRIKE_LEAD
     # Stage 4: Expressive strike metadata (time, midi, velocity_0_127, release_sec)
     strike_events: List[Tuple[float, int, int, float]] = field(default_factory=list)
+    # Pure physical MuJoCo key-velocity strikes (100% from |qvel[k_midi]|, zero score blending)
+    phys_strike_events: List[Tuple[float, int, int, float]] = field(default_factory=list)
     pedal_intervals: List[Tuple[float, float]] = field(default_factory=list)
     # Part 2: Physical contact safety telemetry (steps with RH<->LH palm contact)
     hand_collisions: int = 0
@@ -729,8 +744,9 @@ class HandPlayer:
         peaks = {midi: 0.0 for midi in self._key_q}
         held_down: Set[int] = set()
         strikes: List[Tuple[float, int]] = []
-        open_presses: Dict[int, Tuple[float, int]] = {}
+        open_presses: Dict[int, Tuple[float, int, int]] = {}
         strike_events: List[Tuple[float, int, int, float]] = []
+        phys_strike_events: List[Tuple[float, int, int, float]] = []
         hand_collisions = 0
         self.layer_a_qp_steps = 0
         has_gravity = abs(float(self.model.opt.gravity[2])) > 1e-6
@@ -845,16 +861,19 @@ class HandPlayer:
                             st = round(t, 4)
                             strikes.append((st, midi))
                             kv_phys = abs(float(self.data.qvel[self._key_dof[midi]])) * scale
-                            phys_vel = int(np.clip(32.0 + kv_phys * 190.0, 24, 126))
+                            phys_vel = calibrate_physical_velocity(
+                                kv_phys, self._key_black.get(midi, False)
+                            )
                             score_vel = _planned_vel_for(midi)
                             vel_out = int(np.clip(round(0.45 * phys_vel + 0.55 * score_vel), 20, 127))
-                            open_presses[midi] = (st, vel_out)
+                            open_presses[midi] = (st, vel_out, phys_vel)
                     elif depth < 0.0045:
                         if midi in held_down:
                             held_down.discard(midi)
                             prev_p = open_presses.pop(midi, None)
                             if prev_p is not None:
                                 strike_events.append((prev_p[0], midi, prev_p[1], round(t, 4)))
+                                phys_strike_events.append((prev_p[0], midi, prev_p[2], round(t, 4)))
 
                 if self._touch_sensors:
                     for sname, sadr in self._touch_sensors.items():
@@ -902,13 +921,19 @@ class HandPlayer:
         intended.sort(key=lambda n: (n.onset, n.pitch))
         skipped.sort(key=lambda n: (n.onset, n.pitch))
 
-        for midi, (st, vel_out) in list(open_presses.items()):
+        for midi, (st, vel_out, pvel) in list(open_presses.items()):
             strike_events.append((st, midi, vel_out, round(duration, 4)))
+            phys_strike_events.append((st, midi, pvel, round(duration, 4)))
         strike_events.sort(key=lambda x: (x[0], x[1]))
+        phys_strike_events.sort(key=lambda x: (x[0], x[1]))
 
         if phys_ped_open is not None and duration - phys_ped_open >= 0.04:
             phys_pedal_intervals.append((phys_ped_open, round(duration, 4)))
-        pedal_intervals = phys_pedal_intervals if phys_pedal_intervals else estimate_sustain_pedal(used_events)
+        pedal_intervals = (
+            phys_pedal_intervals
+            if self._sustain_qadr >= 0
+            else estimate_sustain_pedal(used_events)
+        )
 
         return PlayResult(
             peaks={m: d for m, d in peaks.items() if d > 1e-5},
@@ -920,6 +945,7 @@ class HandPlayer:
             timing_residuals=residuals,
             final_strike_lead=float(np.mean(leads)) if leads else STRIKE_LEAD,
             strike_events=strike_events,
+            phys_strike_events=phys_strike_events,
             pedal_intervals=pedal_intervals,
             hand_collisions=hand_collisions,
             layer_a_qp_steps=self.layer_a_qp_steps,

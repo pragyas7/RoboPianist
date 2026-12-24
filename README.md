@@ -59,9 +59,15 @@ robopianist render \
 robopianist render \
   data/processed/bach_plan.json --hands both --dual-arm --out outputs/concert_dual_arm_bach.mp4
 
-# 4. Run the 16-piece Conservatory + Official RoboPianist 20 Hz F1 benchmark (or 62-DOF dual-arm suite):
+# 4. Run the 16-piece Conservatory + Official RoboPianist 20 Hz F1 benchmark (or 62-DOF dual-arm Tier 3 / hinged-key suites):
 robopianist bench --suite conservatory --tier all --json-out outputs/conservatory_bench.json
-robopianist dual-arm --json-out outputs/dual_arm_bench.json
+robopianist dual-arm --tier3 --json-out outputs/dual_arm_tier3_bench.json
+robopianist dual-arm --hinged --json-out outputs/dual_arm_hinged_bench.json
+
+# 4b. Benchmark physical ppp-fff strike velocity calibration & zero-lookahead streaming MIDI / QWERTY teleop:
+robopianist bench-dynamics --json-out outputs/dynamics_bench.json
+robopianist teleop --midi-file data/raw/bach-minuet-in-g-major-bwv-anh-114.mxl --max-seconds 10
+robopianist teleop --keyboard
 
 # 5. Run quantitative fingering evaluation & train Z2 Neuro-Symbolic DP scorer (pedagogy, MusicXML & PIG v1.2):
 robopianist eval --extended --mxl-dir data/raw
@@ -148,7 +154,26 @@ End-to-end physical piano execution on `assets/scene_dual_arm.xml` (2× 7-DOF KU
 | Mozart Sonata in C (K. 545, mvt 1) | 145/145 | **100.0%** | **0.881** | **0.993** | 0 | 8.2 / 4.6 mm | 0.27° / 0.11° | 124 / 221 mm | 0 / 0 |
 | Beethoven Für Elise (WoO 59) | 173/176 | 98.3% | **0.769** | 0.870 | 0 | 6.9 / 13.8 mm | 0.24° / 0.54° | 62 / 221 mm | 0 / 0 |
 
-**6-Piece 62-DOF Dual-Arm Total:** **781 / 785 notes (99.49%)**, **0.872** mean official 20 Hz Frame F1, **0.946** mean ±50ms Onset F1, **1 stray** (5/6 pieces spotless), **0 RH↔LH palm collisions**, **0 joint limit violations** (`47.1s` total wall time). Render a synced Salamander Grand concert video with `python -m src.cli render data/processed/bach_plan.json --hands both --dual-arm --out outputs/concert_dual_arm_bach.mp4`.
+**6-Piece 62-DOF Dual-Arm Prismatic Total:** **781 / 785 notes (99.49%)**, **0.872** mean official 20 Hz Frame F1, **0.946** mean ±50ms Onset F1, **1 stray** (5/6 pieces spotless), **0 RH↔LH palm collisions**, **0 joint limit violations**.
+
+**Expanded 10-Piece Tier 1–3 Virtuoso & 62-DOF Hinged-Key Lever Suites (`robopianist dual-arm --tier3` & `--hinged`, `assets/scene_dual_arm_hinged.xml`):**
+
+| Suite / Piece (True 62-DOF Dual-Arm Robot) | Matched | Hit % | 20 Hz F1 | CC64 F1 | ±50ms F1 | Strays | Palm Col / Lim Viol |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tier 3: Liszt *Liebestraum No. 3* (prismatic) | 104/104 | **100.0%** | **0.840** | **0.853** | **0.990** | 1 | 0 / 0 |
+| Tier 3: Liszt *La Campanella* (prismatic) | 124/124 | **100.0%** | 0.692 | 0.692 | 0.884 | 1 | 0 / 0 |
+| Tier 3: Tchaikovsky/Pletnev *Pas de Deux* (3-st) | 187/195 | **95.9%** | 0.544 | 0.620 | 0.832 | **0** | 0 / 0 |
+| Tier 3: Chopin *Revolutionary Étude* Op. 10/12 | 206/226 | 91.2% | 0.501 | 0.568 | 0.713 | 1 | 9 / 0 |
+| **10-Piece Tier 1–3 Total (prismatic, 7/10 at 100%)** | **1,403/1,434** | **97.84%** | **0.785** | **0.801** | **0.909** | 4 | 9 / **0** |
+| **6-Piece 62-DOF Hinged-Key Levers (`--hinged`, 5/6 at 100%)** | **782/785** | **99.62%** | **0.895** | **0.896** | **0.955** | 2 | **0 / 0** |
+
+Render a synced Salamander Grand concert video with `robopianist render data/processed/bach_plan.json --hands both --dual-arm --out outputs/concert_dual_arm_bach.mp4`.
+
+### Expressive Dynamics Calibration & Zero-Lookahead Online MIDI Teleop (`robopianist bench-dynamics` & `teleop`)
+
+- **7-Step `ppp → fff` Physical Strike Velocity Calibration (`vel = 28..122`, white & black keys):** separate white/black key physical velocity sensors (`calibrate_physical_velocity`) achieve **14/14** matched, **Pure-Physical Pearson `r = 0.977` (MAE `5.4` MIDI units)**, **Blended Pearson `r = 0.995` (MAE `2.4`)**, and **1.05×** dynamic range (`99/94`).
+- **5-Piece Expressive Repertoire Dynamics & CC64 Pedaling (`Nocturne Op. 9/2`, `Moonlight`, `Clair de Lune`, `Ballade No. 1`, `Winter Wind`):** **Mean Blended Pearson `r = 0.829` (MAE `9.2`)**, **Mean Pure-Physical `r = 0.471` (MAE `20.5`)**, **Mean Physical CC64 Pedal IoU = `0.955`** (`0.908–1.000`).
+- **Zero-Lookahead Streaming MIDI / QWERTY Keyboard Teleop (`src/control/midi_teleop.py`, `robopianist teleop`):** strict online event-by-event MuJoCo execution with biomechanical `OnlineFingeringAssigner` + physical span-release guard achieves **40/42 (95.2%, 42.8 ms latency)** on *Bach Minuet in G* and **30/34 (88.2%, 45.0 ms latency)** on *Official Twinkle* with zero future lookahead.
 
 ### Zero-Shot Neural Generalist: Z₂ Mirror-Equivariant Flow Matching Transformer (`python -m src.cli train-flow`)
 

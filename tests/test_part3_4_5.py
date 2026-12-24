@@ -112,6 +112,9 @@ def test_part5_cli_and_residual_rl_env():
         ["eval", "--extended"],
         ["train-fingering", "--epochs", "10"],
         ["demo", "--port", "7860", "--backend", "http"],
+        ["dual-arm", "--tier3", "--hinged"],
+        ["bench-dynamics"],
+        ["teleop", "--keyboard"],
     ]:
         ns = parser.parse_args(argv)
         assert ns.command == argv[0]
@@ -480,6 +483,78 @@ def test_pig_metrics_neuro_symbolic_and_demo():
         assert demo_out["metrics"]["planned"] >= 2 and demo_out["metrics"]["matched"] >= 2
 
 
+def test_b2_hinged_dualarm_and_b3_dynamics_teleop():
+    from scripts.generate_dataset import OBS_DIM_MIRROR_V2, extract_hand_mirror_v2_obs
+    from src.control.dual_arm_ik import DualArmConcertPlayer
+    from src.control.midi_teleop import OnlineFingeringAssigner, StreamingPianoTeleop, TeleopEvent
+    from src.control.player import HandPlayer, calibrate_physical_velocity, schedule_notes
+    from src.eval.metrics import compute_dynamics_metrics
+
+    # 1. 120-D Z2 Mirror v2 Finger-Aligned + Leap-Aware observation shape & finiteness
+    p = HandPlayer()
+    ev_v2 = [
+        {"onset_sec": 0.35, "staff": 1, "pitches": [60, 64], "fingering": [1, 3],
+         "notes": [{"pitch_midi": 60, "duration_sec": 0.3}, {"pitch_midi": 64, "duration_sec": 0.3}]},
+        {"onset_sec": 0.75, "staff": 1, "pitches": [67], "fingering": [5],
+         "notes": [{"pitch_midi": 67, "duration_sec": 0.3}]},
+    ]
+    rh_n = schedule_notes(ev_v2, staff=1)
+    p.rh.init_run(rh_n)
+    o_v2, ax_v2, s_v2 = extract_hand_mirror_v2_obs(p, p.rh, rh_n, p.lh, 0.50)
+    assert o_v2.shape == (OBS_DIM_MIRROR_V2,) and np.all(np.isfinite(o_v2)) and s_v2 == 1.0
+
+    # 2. 62-DOF Dual-Arm Hinged-Key Lever scene + physical CC64 sustain pedal execution
+    da_h = DualArmConcertPlayer(hinged=True)
+    assert len(da_h.arm_ctrl.robot_dofs) == 62
+    da_ev = [
+        {"onset_sec": 0.35, "staff": 2, "pitches": [48], "fingering": [5], "pedal": "start",
+         "notes": [{"pitch_midi": 48, "duration_sec": 0.25}]},
+        {"onset_sec": 0.35, "staff": 1, "pitches": [72], "fingering": [2],
+         "notes": [{"pitch_midi": 72, "duration_sec": 0.25}]},
+        {"onset_sec": 0.85, "staff": 1, "pitches": [76], "fingering": [4], "pedal": "stop",
+         "notes": [{"pitch_midi": 76, "duration_sec": 0.25}]},
+    ]
+    da_res = da_h.play(da_ev, hands="both")
+    assert da_res.joint_limit_violations == 0 and da_res.play.hand_collisions == 0
+    assert len(da_res.play.strikes) >= 3 and da_res.play.sounding_roll_20hz is not None
+
+    # 3. White/Black physical key-velocity calibration & expressive dynamics metrics
+    assert calibrate_physical_velocity(1.95, False) < calibrate_physical_velocity(3.35, False)
+    assert calibrate_physical_velocity(0.22, True) < calibrate_physical_velocity(0.76, True)
+    dyn_ev = [
+        {"onset_sec": 0.35, "staff": 1, "pitches": [60], "fingering": [3],
+         "notes": [{"pitch_midi": 60, "duration_sec": 0.25, "velocity": 28}]},
+        {"onset_sec": 0.90, "staff": 1, "pitches": [61], "fingering": [3],
+         "notes": [{"pitch_midi": 61, "duration_sec": 0.25, "velocity": 76}]},
+        {"onset_sec": 1.45, "staff": 1, "pitches": [60], "fingering": [3],
+         "notes": [{"pitch_midi": 60, "duration_sec": 0.25, "velocity": 122}]},
+    ]
+    dyn_res = HandPlayer().play(dyn_ev, viewer=False, hands="right")
+    dm = compute_dynamics_metrics(
+        [(0.35, 60, 28), (0.90, 61, 76), (1.45, 60, 122)],
+        dyn_res.strike_events,
+        dyn_res.phys_strike_events,
+    )
+    assert dm.num_matched == 3 and dm.phys_pearson_r > 0.90 and dm.phys_vel_mae < 15.0, dm
+
+    # 4. Zero-lookahead online MIDI teleop & biomechanical OnlineFingeringAssigner
+    asg = OnlineFingeringAssigner(split_pitch=60)
+    h1, f1, _ = asg.assign_note_on(60)
+    h2, f2, _ = asg.assign_note_on(48)
+    assert h1 == "right" and h2 == "left" and 1 <= f1 <= 5 and 1 <= f2 <= 5
+    teleop = StreamingPianoTeleop()
+    t_evs = [
+        TeleopEvent(0.25, "note_on", 60, 90),
+        TeleopEvent(0.50, "note_off", 60, 0),
+        TeleopEvent(0.55, "note_on", 64, 95),
+        TeleopEvent(0.80, "note_off", 64, 0),
+        TeleopEvent(0.55, "note_on", 48, 85),
+        TeleopEvent(0.80, "note_off", 48, 0),
+    ]
+    t_res = teleop.run_stream(t_evs, max_seconds=2.0)
+    assert t_res.notes_hit == 3 and t_res.hit_pct == 100.0, t_res
+
+
 if __name__ == "__main__":
     test_part3_musicality_and_midi()
     print("Part 3 tests PASSED")
@@ -493,4 +568,6 @@ if __name__ == "__main__":
     print("Benchmark rigor (20Hz F1 + tactile), OT-CFM Flow & World-Model MPC PASSED")
     test_pig_metrics_neuro_symbolic_and_demo()
     print("PIG v1.2 metrics, Z2 Neuro-Symbolic DP & Interactive Web Demo PASSED")
+    test_b2_hinged_dualarm_and_b3_dynamics_teleop()
+    print("B1 v2 Mirror Obs, B2 62-DOF Hinged Dual-Arm, B3 Calibrated Dynamics & Online Teleop PASSED")
     print("\nALL PART 3/4/5 & ADVANCED TRACK TESTS PASSED")

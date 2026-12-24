@@ -30,9 +30,14 @@ import numpy as np
 import osqp
 from scipy import sparse
 
-from src.control.gantry_planner import ScheduledNote, estimate_sustain_pedal, schedule_notes
+from src.control.gantry_planner import (
+    ScheduledNote,
+    estimate_sustain_pedal,
+    plan_sustain_pedal_schedule,
+    schedule_notes,
+)
 from src.control.ik import KEY_DOWN, TY_NOMINAL, TZ_HOVER, TZ_PRESS
-from src.control.player import HandPlayer, PlayResult
+from src.control.player import HandPlayer, PlayResult, calibrate_physical_velocity
 from src.control.safety_shield import compute_bimanual_hover
 
 
@@ -405,7 +410,10 @@ class DualArmConcertPlayer:
     RH_GANTRY_TO_WRIST = np.array([-0.010, 0.213, 0.0], dtype=float)
     LH_GANTRY_TO_WRIST = np.array([+0.010, 0.213, 0.0], dtype=float)
 
-    def __init__(self, scene_path: Optional[str] = None) -> None:
+    def __init__(self, scene_path: Optional[str] = None, hinged: bool = False) -> None:
+        if scene_path is None and hinged:
+            repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+            scene_path = os.path.join(repo_root, "assets", "scene_dual_arm_hinged.xml")
         self.arm_ctrl = DualArmWholeBodyController(scene_path=scene_path)
         self.model = self.arm_ctrl.model
         self.data = self.arm_ctrl.data
@@ -420,11 +428,22 @@ class DualArmConcertPlayer:
         # Build fast joint/actuator/key/sensor index maps on the real 62-DOF model
         self._key_q: Dict[int, int] = {}
         self._key_dof: Dict[int, int] = {}
+        self._key_scale: Dict[int, float] = {}
         for midi in range(21, 109):
             jid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, f"k{midi}")
             if jid >= 0:
                 self._key_q[midi] = int(self.model.jnt_qposadr[jid])
                 self._key_dof[midi] = int(self.model.jnt_dofadr[jid])
+                if int(self.model.jnt_type[jid]) == int(mujoco.mjtJoint.mjJNT_HINGE):
+                    max_q = float(self.model.jnt_range[jid][1])
+                    self._key_scale[midi] = (0.012 / max_q) if max_q > 1e-6 else 1.0
+                else:
+                    self._key_scale[midi] = 1.0
+
+        # Physical 1-DOF CC64 sustain pedal actuator + joint
+        ped_jid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, "sustain_pedal")
+        self._sustain_qadr: int = int(self.model.jnt_qposadr[ped_jid]) if ped_jid >= 0 else -1
+        self._sustain_aid: int = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, "A_sustain_pedal")
 
         self._hand_q_map: List[Tuple[int, int]] = []  # (real_qadr, ref_qadr)
         for jn, ref_qadr in list(self.ref_player.rh._joint_q.items()) + (
@@ -488,7 +507,12 @@ class DualArmConcertPlayer:
             body = int(self.model.jnt_bodyid[jid])
             mass = float(self.model.body_mass[body])
             qadr = int(self.model.jnt_qposadr[jid])
-            self.model.qpos_spring[qadr] = -(mass * abs(gz)) / stiff
+            jtype = int(self.model.jnt_type[jid])
+            if jtype == int(mujoco.mjtJoint.mjJNT_SLIDE):
+                self.model.qpos_spring[qadr] = -(mass * abs(gz)) / stiff
+            elif jtype == int(mujoco.mjtJoint.mjJNT_HINGE):
+                r_com = abs(float(self.model.jnt_pos[jid][1]))
+                self.model.qpos_spring[qadr] = -(mass * abs(gz) * r_com) / stiff
 
     def _sync_real_state_to_ref(self) -> None:
         """Copy live physical 62-DOF wrist poses, finger angles, and key depths to ref FSM."""
@@ -507,7 +531,7 @@ class DualArmConcertPlayer:
         for midi, real_kq in self._key_q.items():
             ref_kq = self.ref_player._key_q.get(midi)
             if ref_kq is not None:
-                rd.qpos[ref_kq] = self.data.qpos[real_kq]
+                rd.qpos[ref_kq] = self.data.qpos[real_kq] * self._key_scale.get(midi, 1.0)
 
         mujoco.mj_kinematics(self.ref_player.model, rd)
 
@@ -580,12 +604,30 @@ class DualArmConcertPlayer:
         dt = float(self.model.opt.timestep)
         frame_stride = max(1, int(round(0.05 / dt)))  # 20 Hz official RoboPianist frame grid
 
+        used_events = [
+            e
+            for e in events
+            if (use_rh and int(e.get("staff", 1)) == 1) or (use_lh and int(e.get("staff", 1)) == 2)
+        ]
+        planned_flat: List[ScheduledNote] = []
+        for arm in active_arms:
+            for cl, _, _ in arm._fitted:
+                planned_flat.extend(cl)
+        planned_pedal = plan_sustain_pedal_schedule(used_events, planned_flat, duration)
+        ped_idx = 0
+
         peaks = {midi: 0.0 for midi in self._key_q}
         held_down: Set[int] = set()
+        sustain_latched: Set[int] = set()
         strikes: List[Tuple[float, int]] = []
-        open_presses: Dict[int, Tuple[float, int]] = {}
+        open_presses: Dict[int, Tuple[float, int, int]] = {}
         strike_events: List[Tuple[float, int, int, float]] = []
+        phys_strike_events: List[Tuple[float, int, int, float]] = []
         key_roll_frames: List[np.ndarray] = []
+        sounding_roll_frames: List[np.ndarray] = []
+        pedal_roll_frames: List[bool] = []
+        phys_pedal_intervals: List[Tuple[float, float]] = []
+        phys_ped_open: Optional[float] = None
         tactile_peaks: Dict[str, float] = {k: 0.0 for k in self._touch_sensors}
 
         rh_pos_errs: List[float] = []
@@ -641,12 +683,12 @@ class DualArmConcertPlayer:
                 rh_w_des,
                 lh_w_des,
                 dt=dt,
-                kp_pos=160.0,
-                kp_rot=100.0,
+                kp_pos=180.0,
+                kp_rot=105.0,
                 track_orientation=True,
                 min_sep_x=0.056,
                 min_elbow_sep_x=0.10,
-                max_qdot=22.0,
+                max_qdot=28.0,
                 rh_vel_ff=vr_ff,
                 lh_vel_ff=vl_ff,
             )
@@ -657,8 +699,17 @@ class DualArmConcertPlayer:
             for idx, aid in enumerate(self.arm_ctrl.act_ids):
                 self.data.ctrl[aid] = q_arm_cmd[idx]
 
-            # 4) Command all 40 Shadow Hand actuators & step 62-DOF physics under RNE gravity comp
+            # 4) Command all 40 Shadow Hand actuators + physical CC64 sustain pedal & step physics
             self._sync_hand_gains_and_ctrl()
+            if self._sustain_aid >= 0:
+                while ped_idx < len(planned_pedal) and planned_pedal[ped_idx][1] < t:
+                    ped_idx += 1
+                ped_cmd = (
+                    1.0
+                    if (ped_idx < len(planned_pedal) and planned_pedal[ped_idx][0] <= t <= planned_pedal[ped_idx][1])
+                    else 0.0
+                )
+                self.data.ctrl[self._sustain_aid] = ped_cmd
             self.data.qfrc_applied[:] = 0.0
             self.data.qfrc_applied[self.arm_ctrl.robot_dofs] = self.data.qfrc_bias[self.arm_ctrl.robot_dofs]
             mujoco.mj_step(self.model, self.data)
@@ -696,26 +747,42 @@ class DualArmConcertPlayer:
                 if fcol_hit:
                     inter_finger_steps += 1
 
-            # 6) Key strikes, tactile sensors, 20 Hz frame roll
+            # 6) Physical CC64 sustain pedal, key strikes, tactile sensors, 20 Hz frame rolls
+            pedal_down = bool(self._sustain_qadr >= 0 and float(self.data.qpos[self._sustain_qadr]) >= 0.5)
+            if pedal_down and phys_ped_open is None:
+                phys_ped_open = round(t, 4)
+            elif not pedal_down and phys_ped_open is not None:
+                if t - phys_ped_open >= 0.04:
+                    phys_pedal_intervals.append((phys_ped_open, round(t, 4)))
+                phys_ped_open = None
+            if not pedal_down:
+                sustain_latched.clear()
+
             for midi, qadr in self._key_q.items():
-                depth = float(self.data.qpos[qadr])
+                scale = self._key_scale.get(midi, 1.0)
+                depth = float(self.data.qpos[qadr]) * scale
                 peaks[midi] = max(peaks[midi], depth)
                 if depth >= KEY_DOWN:
+                    if pedal_down:
+                        sustain_latched.add(midi)
                     if midi not in held_down:
                         held_down.add(midi)
                         st = round(t, 4)
                         strikes.append((st, midi))
-                        kv_phys = abs(float(self.data.qvel[self._key_dof[midi]]))
-                        phys_vel = int(np.clip(32.0 + kv_phys * 190.0, 24, 126))
+                        kv_phys = abs(float(self.data.qvel[self._key_dof[midi]])) * scale
+                        phys_vel = calibrate_physical_velocity(
+                            kv_phys, self.ref_player._key_black.get(midi, False)
+                        )
                         score_vel = _planned_vel_for(midi)
                         vel_out = int(np.clip(round(0.45 * phys_vel + 0.55 * score_vel), 20, 127))
-                        open_presses[midi] = (st, vel_out)
+                        open_presses[midi] = (st, vel_out, phys_vel)
                 elif depth < 0.0045:
                     if midi in held_down:
                         held_down.discard(midi)
                         prev_p = open_presses.pop(midi, None)
                         if prev_p is not None:
                             strike_events.append((prev_p[0], midi, prev_p[1], round(t, 4)))
+                            phys_strike_events.append((prev_p[0], midi, prev_p[2], round(t, 4)))
 
             for sname, sadr in self._touch_sensors.items():
                 val = float(self.data.sensordata[sadr])
@@ -724,10 +791,16 @@ class DualArmConcertPlayer:
 
             if step_idx % frame_stride == 0:
                 row = np.zeros(88, dtype=bool)
+                srow = np.zeros(88, dtype=bool)
                 for midi, qadr in self._key_q.items():
-                    if float(self.data.qpos[qadr]) >= KEY_DOWN:
+                    if float(self.data.qpos[qadr]) * self._key_scale.get(midi, 1.0) >= KEY_DOWN:
                         row[midi - 21] = True
+                        srow[midi - 21] = True
+                    elif midi in sustain_latched:
+                        srow[midi - 21] = True
                 key_roll_frames.append(row)
+                sounding_roll_frames.append(srow)
+                pedal_roll_frames.append(pedal_down)
 
             if on_step is not None:
                 on_step(step_idx, t, self.model, self.data)
@@ -750,16 +823,15 @@ class DualArmConcertPlayer:
         intended.sort(key=lambda n: (n.onset, n.pitch))
         skipped.sort(key=lambda n: (n.onset, n.pitch))
 
-        for midi, (st, vel_out) in list(open_presses.items()):
+        for midi, (st, vel_out, pvel) in list(open_presses.items()):
             strike_events.append((st, midi, vel_out, round(duration, 4)))
+            phys_strike_events.append((st, midi, pvel, round(duration, 4)))
         strike_events.sort(key=lambda x: (x[0], x[1]))
+        phys_strike_events.sort(key=lambda x: (x[0], x[1]))
 
-        used_events = [
-            e
-            for e in events
-            if (use_rh and int(e.get("staff", 1)) == 1) or (use_lh and int(e.get("staff", 1)) == 2)
-        ]
-        pedal_intervals = estimate_sustain_pedal(used_events)
+        if phys_ped_open is not None and duration - phys_ped_open >= 0.04:
+            phys_pedal_intervals.append((phys_ped_open, round(duration, 4)))
+        pedal_intervals = phys_pedal_intervals if phys_pedal_intervals else estimate_sustain_pedal(used_events)
 
         play_res = PlayResult(
             peaks={m: d for m, d in peaks.items() if d > 1e-5},
@@ -771,10 +843,13 @@ class DualArmConcertPlayer:
             timing_residuals=residuals,
             final_strike_lead=float(np.mean(leads)) if leads else 0.024,
             strike_events=strike_events,
+            phys_strike_events=phys_strike_events,
             pedal_intervals=pedal_intervals,
             hand_collisions=palm_collisions,
             layer_a_qp_steps=qp_active_steps,
             key_roll_20hz=np.asarray(key_roll_frames, dtype=bool) if key_roll_frames else None,
+            sounding_roll_20hz=np.asarray(sounding_roll_frames, dtype=bool) if sounding_roll_frames else None,
+            pedal_roll_20hz=np.asarray(pedal_roll_frames, dtype=bool) if pedal_roll_frames else None,
             tactile_peak_n=tactile_peaks,
         )
         return DualArmConcertResult(

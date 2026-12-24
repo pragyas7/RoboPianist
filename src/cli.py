@@ -56,6 +56,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_da = sub.add_parser("dual-arm", help="Benchmark full concert pieces on the true 62-DOF dual-arm robot.")
     p_da.add_argument("--json-out", default="outputs/dual_arm_bench.json")
+    p_da.add_argument("--tier3", action="store_true", help="Include 4 Tier 3 virtuoso concert pieces.")
+    p_da.add_argument("--hinged", action="store_true", help="Use 62-DOF back-pivoted hinged-key piano scene.")
+
+    p_dyn = sub.add_parser("bench-dynamics", help="Benchmark physical key-strike velocity calibration (ppp-fff) & CC64 pedaling.")
+    p_dyn.add_argument("--json-out", default="outputs/dynamics_bench.json")
+
+    p_tel = sub.add_parser("teleop", help="Zero-lookahead streaming MIDI / QWERTY keyboard teleop in MuJoCo.")
+    p_tel.add_argument("--midi-file", default=None, help="Stream a .mid/.mxl file online (zero lookahead).")
+    p_tel.add_argument("--midi-port", default=None, help="Live USB/virtual MIDI input port (requires mido).")
+    p_tel.add_argument("--keyboard", action="store_true", help="Interactive QWERTY piano mode.")
+    p_tel.add_argument("--split", type=int, default=60)
+    p_tel.add_argument("--max-seconds", type=float, default=12.0)
+    p_tel.add_argument("--realtime", action="store_true")
 
     p_bench = sub.add_parser("bench", help="Run the progressive RoboPianist benchmark ladder with 20Hz F1.")
     p_bench.add_argument("--suite", choices=("conservatory", "legacy"), default="conservatory")
@@ -108,6 +121,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ds.add_argument("--hz", type=float, default=None, help="Sampling Hz (default 40 mirror, 20 bimanual).")
     p_ds.add_argument("--workers", type=int, default=1, help="Parallel worker processes (mirror mode).")
     p_ds.add_argument("--extra-dir", default=None, help="Optional directory of extra .mid/.mxl scores (e.g. GiantMIDI).")
+    p_ds.add_argument("--music21-corpus", type=int, default=0, help="Include up to N classical scores from music21.corpus.")
+    p_ds.add_argument("--obs-version", choices=("v1", "v2"), default="v2", help="Mirror obs layout (v2=120-D finger-aligned+leap).")
     p_ds.add_argument("--out", default=None)
 
     p_flow = sub.add_parser("train-flow", help="Train Action-Chunking Flow Matching Transformer (PyTorch) or NumPy OT-CFM.")
@@ -116,6 +131,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_flow.add_argument("--chunk-size", type=int, default=8)
     p_flow.add_argument("--chunk-stride", type=int, default=2)
     p_flow.add_argument("--exec-steps", type=int, default=1)
+    p_flow.add_argument("--d-model", type=int, default=256)
+    p_flow.add_argument("--layers", type=int, default=4)
+    p_flow.add_argument("--heads", type=int, default=4)
+    p_flow.add_argument("--gantry-weight", type=float, default=3.5)
     p_flow.add_argument("--ensemble-k", type=float, default=1.2)
     p_flow.add_argument("--epochs", type=int, default=30)
     p_flow.add_argument("--dagger-rounds", type=int, default=1)
@@ -182,7 +201,28 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "dual-arm":
         from scripts.bench_dual_arm import run_dual_arm_benchmark
 
-        run_dual_arm_benchmark(json_out=args.json_out)
+        run_dual_arm_benchmark(json_out=args.json_out, include_tier3=args.tier3, hinged=args.hinged)
+        return 0
+
+    if args.command == "bench-dynamics":
+        from scripts.bench_dynamics import run_repertoire_dynamics
+
+        run_repertoire_dynamics(json_out=args.json_out)
+        return 0
+
+    if args.command == "teleop":
+        from src.control.midi_teleop import main as teleop_main
+
+        tel_argv = ["--split", str(args.split), "--max-seconds", str(args.max_seconds)]
+        if args.midi_file:
+            tel_argv.extend(["--midi-file", args.midi_file])
+        if args.midi_port:
+            tel_argv.extend(["--midi-port", args.midi_port])
+        if args.keyboard:
+            tel_argv.append("--keyboard")
+        if args.realtime:
+            tel_argv.append("--realtime")
+        teleop_main(tel_argv)
         return 0
 
     if args.command == "bench":
@@ -271,6 +311,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             max_pieces=args.max_pieces,
             all_builtin=args.all_builtin,
             extra_dir=args.extra_dir,
+            music21_corpus=args.music21_corpus,
         )
         if args.mode == "mirror":
             out = args.out or "outputs/mirror_teacher_dataset.npz"
@@ -282,6 +323,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 full=args.full,
                 max_sec=args.max_sec,
                 workers=args.workers,
+                obs_version=args.obs_version,
             )
         else:
             out = args.out or "outputs/kinematic_teacher_dataset.npz"
@@ -298,6 +340,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             "--chunk-size", str(args.chunk_size),
             "--chunk-stride", str(args.chunk_stride),
             "--exec-steps", str(args.exec_steps),
+            "--d-model", str(args.d_model),
+            "--layers", str(args.layers),
+            "--heads", str(args.heads),
+            "--gantry-weight", str(args.gantry_weight),
             "--ensemble-k", str(args.ensemble_k),
             "--epochs", str(args.epochs),
             "--dagger-rounds", str(args.dagger_rounds),

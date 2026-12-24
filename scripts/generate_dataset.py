@@ -60,6 +60,10 @@ OBS_DIM_TEACHER = 12 + 2 * len(FINGER_JOINT_SUFFIXES) + 10 + 2 * LOOKAHEAD_NOTES
 MIRROR_LOOKAHEAD_NOTES = 8
 MIRROR_LOOKAHEAD_FEATS = 13  # [dx_cur, dx_anc, is_black, finger_oh(5), dt_on, dt_rel, is_active, key_depth, vel]
 OBS_DIM_MIRROR = 6 + 2 * len(FINGER_JOINT_SUFFIXES) + 5 + 3 + 5 + MIRROR_LOOKAHEAD_NOTES * MIRROR_LOOKAHEAD_FEATS  # 167
+# Z2 Mirror-Equivariant v2 Finger-Aligned + Leap-Aware Canonical Observation (120-D):
+#   tactile(5) + bimanual_ctx(3) + 5 finger-aligned slots (5*18=90) + cluster transport/leap context (22) = 120
+#   Zero self-qpos/qvel causal confusion, O(1) per-finger geometry, explicit leap origin & phase.
+OBS_DIM_MIRROR_V2 = 8 + 5 * 18 + 22  # 120
 ACT_DIM_MIRROR = ACT_DIM_SINGLE  # 25
 
 
@@ -360,6 +364,199 @@ def extract_hand_mirror_obs(
     return obs, ax, s
 
 
+def extract_hand_mirror_v2_obs(
+    player: HandPlayer,
+    arm,
+    hand_notes,
+    other_arm,
+    t: float,
+) -> Tuple[np.ndarray, float, float]:
+    """Build 120-D Z2 Mirror-Equivariant Finger-Aligned + Leap-Aware canonical observation.
+
+    Purely score-conditioned + live physical contact/key-depth feedback (zero self-qpos
+    causal-confusion shortcut):
+      - [0:8]    tactile(5) + bimanual partner separation/z/activity(3)
+      - [8:98]   5 fixed per-finger slots (f=1..5, 18 features each):
+                 curr(11): [has, dx_anc, is_black, dt_on, dt_on_fast, dt_rel, dt_rel_fast,
+                            is_active, is_striking, key_depth, vel]
+                 next(4):  [has, dx_anc, is_black, dt_on]
+                 prev(3):  [has, dx_anc, dt_since_prev_rel]
+      - [98:120] hand-level cluster transport & leap-phase context (22):
+                 curr_cl(8) + prev_cl(7, incl. leap_progress) + next_cl(7)
+    """
+    s = 1.0 if arm.hand == "right" else -1.0
+    d = player.data
+    obs = np.zeros(OBS_DIM_MIRROR_V2, dtype=np.float32)
+
+    cur_tx = float(d.qpos[arm._joint_q[arm._gantry_map["tx"]]])
+    cur_tz = float(d.qpos[arm._joint_q[arm._gantry_map["tz"]]])
+    ax = _anchor_key_x(player, hand_notes, t, cur_tx)
+
+    # 1) Tactile forces (5) + bimanual partner context (3)
+    for f in range(1, 6):
+        sadr = player._touch_sensors.get(f"{arm.prefix}_touch_{f}")
+        if sadr is not None:
+            obs[f - 1] = float(np.tanh(float(d.sensordata[sadr]) * 0.2))
+
+    if other_arm is not None:
+        o_tx = float(d.qpos[other_arm._joint_q[other_arm._gantry_map["tx"]]])
+        o_tz = float(d.qpos[other_arm._joint_q[other_arm._gantry_map["tz"]]])
+        obs[5] = float(np.clip(s * (cur_tx - o_tx) * 2.0, -1.0, 3.0))
+        obs[6] = float(np.clip((o_tz - cur_tz) * 10.0, -2.0, 2.0))
+        o_active = any(
+            float(d.sensordata[player._touch_sensors[f"{other_arm.prefix}_touch_{f}"]]) > 0.1
+            for f in range(1, 6)
+            if f"{other_arm.prefix}_touch_{f}" in player._touch_sensors
+        )
+        obs[7] = 1.0 if o_active else 0.0
+    else:
+        obs[5] = 2.0
+
+    # Partition notes once into past (released) vs future/active
+    past = [n for n in hand_notes if n.release < t - 0.01]
+    future = [n for n in hand_notes if n.release >= t - 0.01]
+
+    # 2) Fixed per-finger aligned slots: f = 1..5 (5 x 18 = 90)
+    fut_by_f: Dict[int, list] = {1: [], 2: [], 3: [], 4: [], 5: []}
+    for n in future:
+        fi = int(n.finger)
+        if 1 <= fi <= 5 and len(fut_by_f[fi]) < 2:
+            fut_by_f[fi].append(n)
+    prev_by_f: Dict[int, object] = {}
+    for n in reversed(past):
+        fi = int(n.finger)
+        if 1 <= fi <= 5 and fi not in prev_by_f:
+            prev_by_f[fi] = n
+            if len(prev_by_f) == 5:
+                break
+
+    for f in range(1, 6):
+        off = 8 + (f - 1) * 18
+        fl = fut_by_f[f]
+        if fl:
+            cn = fl[0]
+            kx = float(player._key_box[cn.pitch][0]) if cn.pitch in player._key_box else ax
+            qadr = player._key_q.get(cn.pitch)
+            kdepth = (
+                float(np.clip(float(d.qpos[qadr]) * player._key_scale.get(cn.pitch, 1.0) / KEY_DOWN, 0.0, 1.5))
+                if qadr is not None
+                else 0.0
+            )
+            dt_on = float(cn.onset - t)
+            dt_rel = float(cn.release - t)
+            obs[off + 0] = 1.0
+            obs[off + 1] = float(np.clip(s * (kx - ax) * 5.0, -3.5, 3.5))
+            obs[off + 2] = 1.0 if player._key_black.get(cn.pitch, False) else 0.0
+            obs[off + 3] = float(np.clip(dt_on, -0.5, 1.5))
+            obs[off + 4] = float(np.clip(dt_on * 5.0, -1.5, 2.0))
+            obs[off + 5] = float(np.clip(dt_rel, -0.15, 2.0))
+            obs[off + 6] = float(np.clip(dt_rel * 5.0, -1.0, 2.0))
+            obs[off + 7] = 1.0 if (cn.onset - 0.04 <= t <= cn.release) else 0.0
+            obs[off + 8] = 1.0 if (-0.045 <= (t - cn.onset) <= 0.065) else 0.0
+            obs[off + 9] = kdepth
+            obs[off + 10] = float(np.clip(cn.velocity / 127.0, 0.1, 1.0))
+        else:
+            obs[off + 3] = 1.5
+            obs[off + 4] = 2.0
+            obs[off + 5] = 2.0
+            obs[off + 6] = 2.0
+
+        if len(fl) > 1:
+            nn = fl[1]
+            nkx = float(player._key_box[nn.pitch][0]) if nn.pitch in player._key_box else ax
+            obs[off + 11] = 1.0
+            obs[off + 12] = float(np.clip(s * (nkx - ax) * 5.0, -3.5, 3.5))
+            obs[off + 13] = 1.0 if player._key_black.get(nn.pitch, False) else 0.0
+            obs[off + 14] = float(np.clip(nn.onset - t, 0.0, 2.0))
+        else:
+            obs[off + 14] = 2.0
+
+        pn = prev_by_f.get(f)
+        if pn is not None:
+            pkx = float(player._key_box[pn.pitch][0]) if pn.pitch in player._key_box else ax
+            obs[off + 15] = 1.0
+            obs[off + 16] = float(np.clip(s * (pkx - ax) * 5.0, -3.5, 3.5))
+            obs[off + 17] = float(np.clip(t - pn.release, 0.0, 1.5))
+        else:
+            obs[off + 17] = 1.5
+
+    # 3) Hand-level cluster transport & leap-phase context (22: [98:120])
+    def _cl_stats(cl):
+        xs = [float(player._key_box[n.pitch][0]) for n in cl if n.pitch in player._key_box]
+        cx = float(np.mean(xs)) if xs else ax
+        dxs = [s * (x - ax) * 5.0 for x in xs] or [0.0]
+        fgs = [float(n.finger) for n in cl if 1 <= int(n.finger) <= 5] or [3.0]
+        bfrac = sum(1 for n in cl if player._key_black.get(n.pitch, False)) / float(max(1, len(cl)))
+        return (
+            float(np.clip(s * (cx - ax) * 5.0, -3.5, 3.5)),
+            float(np.clip(min(dxs), -3.5, 3.5)),
+            float(np.clip(max(dxs), -3.5, 3.5)),
+            float((np.mean(fgs) - 3.0) * 0.5),
+            float(bfrac),
+        )
+
+    c0 = 98
+    curr_on = t + 1.5
+    if future:
+        active = [n for n in future if n.onset <= t + 0.03]
+        ref_on = active[-1].onset if active else future[0].onset
+        curr_cl = [n for n in future if abs(n.onset - ref_on) <= 0.03]
+        curr_on = float(curr_cl[0].onset)
+        _, mn_dx, mx_dx, mf_n, bf = _cl_stats(curr_cl)
+        obs[c0 + 0] = mn_dx
+        obs[c0 + 1] = mx_dx
+        obs[c0 + 2] = float(np.clip(mx_dx - mn_dx, 0.0, 3.0))
+        obs[c0 + 3] = mf_n
+        obs[c0 + 4] = bf
+        obs[c0 + 5] = float(len(curr_cl)) / 5.0
+        obs[c0 + 6] = float(np.clip((curr_on - t) * 5.0, -1.5, 2.0))
+        obs[c0 + 7] = float(np.clip(max(n.release for n in curr_cl) - t, -0.1, 2.0))
+
+        # Next distinct onset cluster after curr_cl
+        later = [n for n in future if n.onset > ref_on + 0.03]
+        if later:
+            nxt_on = later[0].onset
+            nxt_cl = [n for n in later if abs(n.onset - nxt_on) <= 0.03]
+            ncx, nmn, _, nmf, nbf = _cl_stats(nxt_cl)
+            obs[c0 + 15] = 1.0
+            obs[c0 + 16] = ncx
+            obs[c0 + 17] = nmf
+            obs[c0 + 18] = nmn
+            obs[c0 + 19] = nbf
+            obs[c0 + 20] = float(np.clip(nxt_on - t, 0.0, 2.0))
+            obs[c0 + 21] = float(np.clip((nxt_on - t) * 5.0, -1.5, 2.0))
+        else:
+            obs[c0 + 20] = 2.0
+            obs[c0 + 21] = 2.0
+    else:
+        obs[c0 + 6] = 2.0
+        obs[c0 + 7] = 2.0
+        obs[c0 + 20] = 2.0
+        obs[c0 + 21] = 2.0
+
+    # Previous (just-released) cluster -> leap origin & smooth transport progress
+    if past:
+        p_ref = past[-1].onset
+        prev_cl = [n for n in past[-8:] if abs(n.onset - p_ref) <= 0.03]
+        pcx, pmn, _, pmf, pbf = _cl_stats(prev_cl)
+        p_rel = max(n.release for n in prev_cl)
+        dt_since = max(0.0, float(t - p_rel))
+        dt_rem = max(0.0, float(curr_on - t))
+        leap_prog = dt_since / max(0.02, dt_since + dt_rem)
+        obs[c0 + 8] = 1.0
+        obs[c0 + 9] = pcx
+        obs[c0 + 10] = pmf
+        obs[c0 + 11] = pmn
+        obs[c0 + 12] = pbf
+        obs[c0 + 13] = float(np.clip(dt_since, 0.0, 1.5))
+        obs[c0 + 14] = float(np.clip(leap_prog, 0.0, 1.0))
+    else:
+        obs[c0 + 13] = 1.5
+        obs[c0 + 14] = 1.0
+
+    return obs, ax, s
+
+
 def extract_hand_world_action(arm) -> np.ndarray:
     """Extract 25-D world-space target `[tx_world, ty, tz, 22 finger joints]` for one arm."""
     act = np.zeros(ACT_DIM_MIRROR, dtype=np.float32)
@@ -390,13 +587,62 @@ def apply_hand_world_action(arm, act_world: np.ndarray) -> None:
     arm._command(gantry, joints)
 
 
+def collect_music21_corpus_entries(
+    max_corpus: int = 36,
+    window: Optional[tuple] = (0.0, 24.0),
+) -> List[LadderEntry]:
+    """Curate diverse classical multi-part scores from built-in `music21.corpus` (zero downloads)."""
+    import music21 as m21
+
+    picks: List[Tuple[str, str]] = []
+    # Mix diverse Romantic/Classical composers + Bach chorales/inventions
+    for comp, limit in (
+        ("chopin", 4),
+        ("schumann", 6),
+        ("schubert", 4),
+        ("handel", 4),
+        ("mozart", 8),
+        ("beethoven", 8),
+        ("haydn", 6),
+        ("bach", max(10, max_corpus)),
+    ):
+        paths = [
+            str(p)
+            for p in m21.corpus.getComposer(comp)
+            if str(p).endswith((".mxl", ".xml", ".krn", ".mid"))
+        ]
+        # Deterministic even spread across composer catalog
+        if len(paths) > limit:
+            idxs = np.linspace(0, len(paths) - 1, limit, dtype=int)
+            paths = [paths[i] for i in idxs]
+        for p in paths:
+            low = p.lower()
+            # Never overlap held-out test pieces
+            if any(k in low for k in ("twinkle", "nocturne", "op9")):
+                continue
+            picks.append((comp.title(), p))
+
+    out: List[LadderEntry] = []
+    seen = set()
+    for comp, sp in picks:
+        if sp in seen or not os.path.exists(sp):
+            continue
+        seen.add(sp)
+        base = os.path.splitext(os.path.basename(sp))[0]
+        out.append(LadderEntry("Corpus", f"M21:{comp}:{base}", sp, "both", window))
+        if len(out) >= max_corpus:
+            break
+    return out
+
+
 def collect_score_entries(
     max_pieces: int = 16,
     all_builtin: bool = False,
     extra_dir: Optional[str] = None,
+    music21_corpus: int = 0,
     window: Optional[tuple] = (0.0, 22.0),
 ) -> List[LadderEntry]:
-    """Assemble unique score entries from Conservatory + Legacy + optional GiantMIDI/extra folder."""
+    """Assemble unique score entries from Conservatory + Legacy + music21.corpus + optional GiantMIDI."""
     entries: List[LadderEntry] = []
     seen_paths = set()
 
@@ -410,6 +656,12 @@ def collect_score_entries(
         if os.path.exists(e.score_path) and e.score_path not in seen_paths:
             seen_paths.add(e.score_path)
             entries.append(e)
+
+    if music21_corpus > 0:
+        for e in collect_music21_corpus_entries(max_corpus=music21_corpus, window=window):
+            if e.score_path not in seen_paths:
+                seen_paths.add(e.score_path)
+                entries.append(e)
 
     if extra_dir and os.path.isdir(extra_dir):
         patterns = ("**/*.mid", "**/*.midi", "**/*.mxl", "**/*.musicxml")
@@ -480,6 +732,7 @@ def record_mirror_trajectory(
     sample_hz: float = 40.0,
     full: bool = False,
     max_sec: Optional[float] = None,
+    obs_version: str = "v2",
 ) -> Dict[str, np.ndarray]:
     """Run zero-shot HandPlayer and record Z2 mirror-equivariant single-hand streams.
 
@@ -487,19 +740,30 @@ def record_mirror_trajectory(
     `build_anchored_chunks()` can rebase every H-step action chunk to a single
     constant `anchor_x(t_0)` with zero mid-chunk anchor jumps.
     """
-    eff_entry = entry
-    if max_sec is not None and full:
-        eff_entry = LadderEntry(entry.tier, entry.title, entry.score_path, entry.hands, (0.0, float(max_sec)))
-        all_ev, hands = prepare_entry_events(eff_entry, full=False)
-    else:
-        all_ev, hands = prepare_entry_events(entry, full=full)
-        if max_sec is not None:
-            all_ev = [e for e in all_ev if e["onset_sec"] <= float(max_sec)]
-    if len(all_ev) < 2:
+    try:
+        eff_entry = entry
+        if max_sec is not None and full:
+            eff_entry = LadderEntry(entry.tier, entry.title, entry.score_path, entry.hands, (0.0, float(max_sec)))
+            all_ev, hands = prepare_entry_events(eff_entry, full=False)
+        else:
+            all_ev, hands = prepare_entry_events(entry, full=full)
+            if max_sec is not None:
+                all_ev = [e for e in all_ev if e["onset_sec"] <= float(max_sec)]
+    except Exception:
+        return {}
+    if len(all_ev) < 4:
         return {}
 
     rh_notes = schedule_notes(all_ev, staff=1)
     lh_notes = schedule_notes(all_ev, staff=2)
+    if not rh_notes and not lh_notes:
+        return {}
+    if hands == "both" and not lh_notes:
+        hands = "right"
+    elif hands == "both" and not rh_notes:
+        hands = "left"
+
+    obs_fn = extract_hand_mirror_v2_obs if obs_version == "v2" else extract_hand_mirror_obs
 
     player = HandPlayer()
     dt = float(player.model.opt.timestep)
@@ -526,17 +790,20 @@ def record_mirror_trajectory(
                 else lh_notes
             )
         if use_rh:
-            o_r, ax_r, _ = extract_hand_mirror_obs(player, player.rh, sched_cache["rh"], player.lh, t)
+            o_r, ax_r, _ = obs_fn(player, player.rh, sched_cache["rh"], player.lh, t)
             rh_obs.append(o_r)
             rh_act.append(extract_hand_world_action(player.rh))
             rh_anc.append(ax_r)
         if use_lh:
-            o_l, ax_l, _ = extract_hand_mirror_obs(player, player.lh, sched_cache["lh"], player.rh, t)
+            o_l, ax_l, _ = obs_fn(player, player.lh, sched_cache["lh"], player.rh, t)
             lh_obs.append(o_l)
             lh_act.append(extract_hand_world_action(player.lh))
             lh_anc.append(ax_l)
 
-    res = player.play(all_ev, viewer=False, hands=hands, on_step=_on_step)
+    try:
+        res = player.play(all_ev, viewer=False, hands=hands, on_step=_on_step)
+    except Exception:
+        return {}
 
     obs_parts, act_parts, anc_parts, sign_parts, stream_parts, pid_parts = [], [], [], [], [], []
     if len(rh_obs) >= 2:
@@ -573,9 +840,14 @@ def record_mirror_trajectory(
 
 
 def _record_mirror_worker(args_tuple):
-    entry, piece_idx, sample_hz, full, max_sec = args_tuple
+    entry, piece_idx, sample_hz, full, max_sec, obs_version = args_tuple
     return piece_idx, record_mirror_trajectory(
-        entry, piece_idx=piece_idx, sample_hz=sample_hz, full=full, max_sec=max_sec
+        entry,
+        piece_idx=piece_idx,
+        sample_hz=sample_hz,
+        full=full,
+        max_sec=max_sec,
+        obs_version=obs_version,
     )
 
 
@@ -586,11 +858,12 @@ def generate_mirror_dataset(
     full: bool = False,
     max_sec: Optional[float] = 60.0,
     workers: int = 1,
+    obs_version: str = "v2",
 ) -> dict:
     """Generate large-scale Z2 mirror-equivariant single-hand dataset (optionally parallelized)."""
     t0 = time.perf_counter()
     valid_entries = [e for e in entries if os.path.exists(e.score_path)]
-    tasks = [(e, idx, sample_hz, full, max_sec) for idx, e in enumerate(valid_entries)]
+    tasks = [(e, idx, sample_hz, full, max_sec, obs_version) for idx, e in enumerate(valid_entries)]
 
     trajs: Dict[int, dict] = {}
     if workers > 1 and len(tasks) > 1:
@@ -646,6 +919,7 @@ def generate_mirror_dataset(
     np.savez_compressed(
         out_path,
         mode=np.array("mirror"),
+        obs_version=np.array(obs_version),
         obs=obs,
         action=act,
         anchor_x=anc,
@@ -733,12 +1007,15 @@ def main() -> None:
     parser.add_argument("--max-sec", type=float, default=None, help="Optional cap in seconds per piece (mirror mode).")
     parser.add_argument("--workers", type=int, default=1, help="Parallel worker processes (mirror mode).")
     parser.add_argument("--extra-dir", default=None, help="Optional folder of extra .mid/.mxl scores (e.g. GiantMIDI).")
+    parser.add_argument("--music21-corpus", type=int, default=0, help="Include up to N classical scores from music21.corpus.")
+    parser.add_argument("--obs-version", choices=("v1", "v2"), default="v2", help="Mirror obs layout (v2=120-D finger-aligned+leap).")
     parser.add_argument("--hz", type=float, default=None)
     args = parser.parse_args()
     entries = collect_score_entries(
         max_pieces=args.max_pieces,
         all_builtin=args.all_builtin,
         extra_dir=args.extra_dir,
+        music21_corpus=args.music21_corpus,
     )
     if args.mode == "mirror":
         out = args.out or "outputs/mirror_teacher_dataset.npz"
@@ -750,6 +1027,7 @@ def main() -> None:
             full=args.full,
             max_sec=args.max_sec,
             workers=args.workers,
+            obs_version=args.obs_version,
         )
     else:
         out = args.out or "outputs/kinematic_teacher_dataset.npz"
