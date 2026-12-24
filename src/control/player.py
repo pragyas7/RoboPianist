@@ -805,7 +805,9 @@ class HandPlayer:
                 for f in range(1, 6):
                     act = arm._active[f]
                     if act is not None and act.note.pitch == midi:
-                        arm._vel_ctrl.record(f, act.is_black, score_vel, phys_vel)
+                        # Only calibrate from the non-fast strikes the multiplier is applied to
+                        if not act.is_fast:
+                            arm._vel_ctrl.record(f, act.is_black, score_vel, phys_vel)
                         return
 
         with self._open_viewer(viewer) as view:

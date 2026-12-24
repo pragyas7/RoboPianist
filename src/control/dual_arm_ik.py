@@ -723,6 +723,9 @@ class DualArmConcertPlayer:
                     else prev_lh_w
                 )
                 if hw_limited and hw_leap_lift_m > 0.0:
+                    # Copy: lh_w_des aliases prev_lh_w when there is no LH reference arm
+                    rh_w_des = rh_w_des.copy()
+                    lh_w_des = lh_w_des.copy()
                     rh_ee, lh_ee = self.arm_ctrl._ee_pos()
                     for w_des, ee in ((rh_w_des, rh_ee), (lh_w_des, lh_ee)):
                         lat = abs(float(w_des[0]) - float(ee[0]))

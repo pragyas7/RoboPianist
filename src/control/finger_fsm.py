@@ -46,6 +46,10 @@ PREDICT_TRIGGER_X_CAP_M = 0.015
 PREDICT_TRIGGER_Y_CAP_M = 0.020
 PREDICT_TRIGGER_SPEED_MULT = 2.5
 PREDICT_CONTACT_TOL_M = 0.0025
+PREDICT_MAX_DEFER_S = 0.040
+# White<->black regime flip: joint slew (x MAX_JOINT_SPEED) and the J1+J2 curl reached before lifting
+FLIP_SPEED_SCALE = 1.90
+FLIP_CURL_J0 = 2.05
 # Thumb strike-stiffness multiplier in fast passages (other fingers use 2.10)
 THUMB_FAST_STRIKE_KP_MULT = 3.5
 
@@ -67,6 +71,7 @@ class ActiveFingerNote:
     # finger's time-to-contact (re-checked every tick, then committed)
     predictive: bool = False
     align_tol: float = ALIGN_TOL
+    predict_until: float = 0.0
 
 
 class AdaptiveLeadController:
@@ -503,6 +508,7 @@ def step_arm_control(
                         press_at=press_at,
                         is_fast=is_fast,
                         predictive=eta > 0.0,
+                        predict_until=press_at + PREDICT_MAX_DEFER_S,
                         align_tol=align_tol,
                     )
                 arm._triggered_clusters.add(c_idx)
@@ -530,7 +536,11 @@ def step_arm_control(
                     _align_eta(cur_tx - act.pose_tx, gantry_vx_signed, min(act.align_tol, contact_tol), eta_safety),
                     _align_eta(cur_ty - act.pose_ty, gantry_vy_signed, 0.006, eta_safety),
                 )
-                if eta_now > FINGER_CONTACT_S[f]:
+                # Commit once the live estimate fits this finger's contact time, once the hand has
+                # settled within the static tolerance, or after a bounded deferral, so a hand that
+                # stops slightly off target can never hold the strike (and the whole arm) forever.
+                settled = abs(cur_tx - act.pose_tx) <= act.align_tol and abs(cur_ty - act.pose_ty) <= 0.006
+                if eta_now > FINGER_CONTACT_S[f] and not (settled and gantry_vx <= 0.05) and t < act.predict_until:
                     act.press_at = t + dt
                     act.deadline = max(act.deadline, act.press_at + 0.042)
                 else:
@@ -591,7 +601,7 @@ def step_arm_control(
                 goal_joints[j3_n] = WHITE_RETRACT_J3[f]
                 goal_joints[j2_n] = 1.25
                 goal_joints[j1_n] = 1.25
-                if cur_j0 >= 2.05:
+                if cur_j0 >= FLIP_CURL_J0:
                     arm._flip_stage[f] = "w2b_lift"
             elif stage == "w2b_lift":
                 goal_joints[j3_n] = -0.24
@@ -610,7 +620,7 @@ def step_arm_control(
                 goal_joints[j3_n] = -0.24
                 goal_joints[j2_n] = 1.25
                 goal_joints[j1_n] = 1.25
-                if cur_j0 >= 2.05 and cur_j3 <= -0.08:
+                if cur_j0 >= FLIP_CURL_J0 and cur_j3 <= -0.08:
                     arm._flip_stage[f] = "b2w_lower"
             elif stage == "b2w_lower":
                 goal_joints[j3_n] = WHITE_RETRACT_J3[f]
@@ -656,7 +666,7 @@ def step_arm_control(
             rel_scale = RELEASE_SPEED_SCALE_FAST if arm._release_fast[f] else RELEASE_SPEED_SCALE
             step_f = MAX_JOINT_SPEED * rel_scale * dt
         elif arm._flip_stage[f] is not None:
-            step_f = MAX_JOINT_SPEED * 1.90 * dt
+            step_f = MAX_JOINT_SPEED * FLIP_SPEED_SCALE * dt
         else:
             step_f = MAX_JOINT_SPEED * dt
         for jn in arm._finger_joint_names[f]:

@@ -135,3 +135,39 @@ def test_world_model_eval_aligns_frames_to_reset_observation():
 
     res = run_eval_with_f1(_FakeEnv(), lambda o: np.zeros(16, dtype=np.float32))
     assert res["frame_f1"] == 1.0
+
+
+def test_stacked_upper_hand_does_not_ratchet_upward():
+    # Both hands idle and stacked during a crossing: the upper hand's target must stay anchored to
+    # the lower hand instead of climbing 32mm per tick toward the gantry ceiling.
+    p = HandPlayer()
+    lh_z = TZ_PRESS
+    _place_hands(p, (0.56, TY_NOMINAL, lh_z + 0.040), (0.53, TY_NOMINAL, lh_z))
+    for _ in range(5):
+        apply_layer_a_shield(p.rh, p.lh, p._layer_a_qp, 0.001)
+    assert float(p.rh._gantry[2]) <= lh_z + 0.065
+
+
+def test_predictive_strike_deferral_is_bounded():
+    # A hand parked 8mm off target (outside even the static tolerance, e.g. lateral drift) must still strike (bounded
+    # deferral) instead of freezing the arm with a never-pressed active note.
+    import src.control.finger_fsm as fsm
+    from src.control.finger_fsm import ActiveFingerNote
+
+    p = HandPlayer()
+    _place_hands(p, (0.60, TY_NOMINAL, TZ_PRESS), (0.30, TY_NOMINAL, TZ_PRESS))
+    arm = p.rh
+    note = arm._fitted[0][0][0]
+    pose = arm._fitted[0][2]
+    act = ActiveFingerNote(
+        cluster_idx=0, note=note, is_black=False, press_joints=dict(pose.press_joints),
+        pose_tx=0.60 + 0.0080, pose_ty=TY_NOMINAL, deadline=0.2, min_dwell=0.012,
+        press_at=0.0, is_fast=True, predictive=True, align_tol=0.0065,
+        predict_until=fsm.PREDICT_MAX_DEFER_S,
+    )
+    arm._active[note.finger] = act
+    t = 0.0
+    while t < 0.1 and act.predictive:
+        fsm.step_arm_control(arm, t, 0.001)
+        t += 0.001
+    assert not act.predictive and act.press_at <= fsm.PREDICT_MAX_DEFER_S + 0.002

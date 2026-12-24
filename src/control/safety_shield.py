@@ -18,6 +18,8 @@ from src.control.servo import ChordServo, ConstraintBlock, RobotState
 X_OVERLAP_HALF_M = 0.056
 # Vertical clearance kept between stacked (X-overlapping) hands.
 Z_STACK_CLEAR_M = 0.032
+# Height above the lower hand that the higher hand is lifted to when both are idle or both busy.
+CROSS_LIFT_CLEAR_M = 0.060
 
 
 def compute_bimanual_hover(
@@ -110,14 +112,15 @@ def apply_layer_a_shield(
         dtype=float,
     )
     qp_servo.prev_q_dot = qd_g.copy()
-    q_nom_vel = (np.concatenate([rh._gantry, lh._gantry]) - q_g) / dt
 
     # Pre-emptively lift the idle (or higher) hand vertically when crossing begins (< 68mm),
     # AND keep enforcing X-separation below until vertical clearance (z_band_m) is actually reached!
     if min(dx_now, dx_cmd) < 0.068:
         rh_busy = any(rh._active[f] is not None for f in range(1, 6))
         lh_busy = any(lh._active[f] is not None for f in range(1, 6))
-        z_clear = max(rh_z, lh_z) + 0.032
+        # Anchored to the lower hand (a target relative to the higher hand's own height would ratchet
+        # it upward every tick toward the gantry ceiling)
+        z_clear = min(rh_z, lh_z) + CROSS_LIFT_CLEAR_M
         if not rh_busy and lh_busy:
             rh._gantry[2] = max(float(rh._gantry[2]), min(0.150, lh_z + 0.034))
         elif not lh_busy and rh_busy:
@@ -159,6 +162,8 @@ def apply_layer_a_shield(
     #   v_rh_x - v_lh_x >= sep_gamma * (min_sep_m - dx)
     # (approach slows exponentially toward min_sep_m; inside it, the hands are pushed apart).
     if dx_now >= 0.015 and gap < z_band_m:
+        # Nominal velocity from the commands as adjusted above (keeps a lower hand's sideways yield)
+        q_nom_vel = (np.concatenate([rh._gantry, lh._gantry]) - q_g) / dt
         A_sep = sparse.csc_matrix(np.array([[1.0, 0.0, 0.0, -1.0, 0.0, 0.0]]))
         l_sep = np.array([sep_gamma * (min_sep_m - dx_now)])
         u_sep = np.array([np.inf])
