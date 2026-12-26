@@ -151,8 +151,8 @@ a lookahead lift arc during long leaps.
 \paragraph{Zero-shot policy.} The two Shadow Hands are exact mirror images, so a single policy acts
 for both in a canonical (mirrored) frame. A 5.1M-parameter transformer predicts 8-step action chunks
 at 40\,Hz from a 120-dimensional observation of upcoming notes, fingering and tactile state, trained
-with flow matching on the controller's playing (316{,}648 frames from 62 pieces) and two rounds of
-DAgger. At test time no controller is in the loop.
+with flow matching on the controller's playing (316{,}650 frames from 62 pieces) and two rounds of
+DAgger, with three training seeds. At test time no controller is in the loop.
 
 \paragraph{Adaptive world model.} A 1.18M-parameter TD-MPC2 model with a tactile system-identification
 context is pretrained on domain-randomized physics (key stiffness, actuator gain, key damping, lateral
@@ -214,7 +214,10 @@ than from the delay itself; keeping every note currently costs about 0.02 frame 
 \label{fig:zeroshot}
 \end{figure}
 
-\paragraph{Zero-shot policy.} Three test pieces are too few to estimate generalization, so we
+\paragraph{Zero-shot policy.} On the checkpoint's own three test pieces the policy reaches a mean
+frame F1 of \flowTestPrismatic{} on the gantry hands, and without retraining \flowTestHinged{} on
+hinged keys and \flowTestDual{} on the 62-DOF robot (\flowTestPrismaticSeeds{} seeds). Three pieces are
+too few to estimate generalization, so we
 evaluate on \heldN{} further music21 works absent from training, comparing works rather than files (a
 movement stored in two formats, or a corpus copy of a built-in score, is excluded). Averaged over
 \heldSeeds{} training seeds, the policy reaches a mean frame F1 of \heldFlow{} (95\% CI

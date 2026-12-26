@@ -23,12 +23,13 @@ wrong keys. Mean 20 Hz frame F1 is 0.815 and onset F1 is 0.954. On four complete
 capped at a real KUKA iiwa's 3.1 rad/s.
 
 On top of the pipeline we study three learned components:
-- A mirror-equivariant flow-matching transformer imitates the controller. It plays 30 works
-  absent from its training data at a mean frame F1 of 0.705 (95% CI 0.667–0.742; controller
-  0.809) with no controller in the loop, and transfers without retraining to hinged keys and the
-  dual-arm robot.
+- A mirror-equivariant flow-matching transformer imitates the controller. Averaged over 3
+  training seeds, it plays 30 works absent from its training data at a mean frame F1 of 0.708
+  (95% CI 0.670–0.743; seed means 0.702–0.711; controller 0.809) with no controller in the loop,
+  and transfers without retraining to hinged keys and the dual-arm robot.
 - A tactile TD-MPC2 world model adapts to severely perturbed physics in six rollouts: from 4/44
-  to 43.6/44 notes, against 10.6/44 for model-free search with the same budget.
+  to 43.6/44 notes, against 10.6/44 for model-free search with the same budget. Under physics
+  outside its pretraining ranges it recovers 31–35 notes where the controller hits 2–8.
 - A learned fingering transition scorer improves agreement with held-out human fingerings
   modestly, and fails to generalize across pattern families.
 
@@ -114,25 +115,31 @@ repeated black keys whose posture flip takes over 80 ms.
 repertoire it is much weaker (mean r = 0.44): fast passages show strike-to-strike variance that
 per-finger calibration cannot remove.
 
-*Neural policy.* On 30 music21-corpus works absent from training (checked by work, not file):
-- mean frame F1 0.705 (95% CI 0.667–0.742) against 0.809 for the controller on the same excerpts;
-- onset F1 0.588, against 0.931 for the controller;
-- 68% of notes hit, about 120 wrong keys per 20 s excerpt.
+*Neural policy* (retrained on the corrected dataset, 3 training seeds). On 30 music21-corpus
+works absent from training (checked by work, not file):
+- mean frame F1 0.708 (95% CI 0.670–0.743; seed means 0.702–0.711) against 0.809 for the
+  controller on the same excerpts;
+- onset F1 0.580, against 0.931 for the controller;
+- 67% of notes hit, about 120 wrong keys per 20 s excerpt.
 
 On the checkpoint's own 3 test pieces:
-- mean frame F1 0.779 on prismatic keys, 0.759 on hinged keys, 0.794 on the dual-arm robot,
+- mean frame F1 0.756 on prismatic keys, 0.769 on hinged keys, 0.789 on the dual-arm robot,
   zero-shot;
-- onset F1 0.51–0.58;
-- 31–90 wrong keys per piece, against 0–1 for the controller;
-- a fingering-free variant is clearly worse (0.59).
+- many more wrong keys than the controller (tens per piece against 0–1);
+- a fingering-free variant (earlier dataset) is clearly worse (0.59).
 
 *Adaptation* (5 seeds). Under +65% key stiffness, −45% actuator gain and +7 mm drift:
 - the nominal controller hits 4/44;
 - TD-MPC2 hits 43.6/44 (42–44) with 0 wrong keys;
 - model-free ES hits 10.6/44.
 
-On held-out conditions (Bach and Twinkle are unseen pieces, with physics inside the pretraining
-ranges), it recovers 19.8/21 and 32/32.
+Inside the pretraining ranges, on unseen pieces, it recovers 19.6/21 (Bach, 14–21 across seeds)
+and 32/32 (Twinkle). Outside the ranges:
+- stiffness ×2.2 with gain ×0.38: 2 → 35.2/44;
+- drift −9.5 mm with damping ×2.8: 8 → 34.4/44;
+- Twinkle with +9.5 mm drift: 2 → 31.2/32.
+
+All of these have 0 wrong keys.
 
 *Fingering.*
 - 110/113 on the core pedagogy suite. This is a development set; the extended-only passages
@@ -160,18 +167,16 @@ ranges), it recovers 19.8/21 and 32/32.
    porting it, or evaluating those agents in our scene, is the single most important missing
    experiment.
 2. **Statistical power for the learned policy.**
-   - The zero-shot result now covers 30 held-out works with bootstrap confidence intervals, but
-     still only one training seed and a narrow style range (Classical-era quartets, Bach
-     chorales).
-   - A credible version needs several training seeds and a stylistically broader held-out set,
-     such as the RoboPianist-repertoire-150 test split.
-3. **Simulation only.** The perturbation experiments stay inside the pretraining randomization
-   ranges, and nothing has run on hardware. A sim-to-real claim needs either hardware results or
-   out-of-distribution perturbations.
-4. **Metric dependence on the planner.**
-   - Notes the planner drops or rolls change the reference (see the chord-rolling ablation).
-   - A planner-independent reference (the raw score, scoring dropped notes as misses) should be
-     reported alongside.
+   - The zero-shot result now covers 30 held-out works and 3 training seeds with confidence
+     intervals, but a narrow style range (Classical-era quartets, Bach chorales).
+   - A stronger version needs a stylistically broader held-out set, such as the
+     RoboPianist-repertoire-150 test split.
+3. **Simulation only.** Adaptation now holds up outside the pretraining ranges, but nothing has
+   run on hardware; a sim-to-real claim needs hardware results.
+4. **Metric dependence on the planner.** Scoring against the written score is now reported
+   alongside (0.812 vs 0.815 frame F1 on the 16-piece suite). It shows that chord rolling costs
+   about 0.02 F1 regardless of roll speed. A better treatment of unspannable chords is open
+   work.
 5. **Novelty framing.** Much of the classical pipeline is careful engineering of known pieces
    (DP fingering, QP IK, control barriers). The publishable contributions are likely:
    - full-length virtuoso performance with physical keys;
