@@ -53,6 +53,7 @@ class ChordServo:
         acc_limit: float = 10.0,
         v_max: float | np.ndarray = 2.0,
         dt: float = 0.001,
+        time_limit: Optional[float] = None,
     ):
         self.n_dof = n_dof
         self.solver = osqp.OSQP()
@@ -74,6 +75,9 @@ class ChordServo:
         self.dt = float(dt)
 
         self.prev_q_dot = np.zeros(n_dof)
+        # Wall-clock solver budget (s). None in simulation: a time limit would make results depend
+        # on machine load (solves take ~5-20 us); set it for real-time deployment.
+        self.time_limit = time_limit
 
     # ------------------------------------------------------------------ #
     # Internal helpers for warm-start / sparsity tracking
@@ -315,7 +319,7 @@ class ChordServo:
                 l=l_stack,
                 u=u_stack,
                 verbose=False,
-                time_limit=0.0008,
+                **({"time_limit": float(self.time_limit)} if self.time_limit else {}),
             )
             self.is_setup = True
             self._last_pattern = sig
