@@ -28,7 +28,7 @@ Click a clip for the video with sound. In the falling-notes view, the right hand
 | [<img src="docs/media/dual_arm_bach.webp" width="400" alt="Dual-arm robot playing Bach with the falling-notes view">](docs/media/dual_arm_bach.mp4) | [<img src="docs/media/flow_twinkle.webp" width="400" alt="Neural flow policy playing an unseen piece">](docs/media/flow_twinkle.mp4) |
 | Dual-arm robot with the falling-notes view | Neural policy on a piece it never saw, no controller in the loop |
 
-A project page with every clip and the full programme lives in [`docs/index.html`](docs/index.html), and is built by `python scripts/build_project_page.py`.
+A project page with every clip and the full programme lives in [`docs/index.html`](docs/index.html), and is built by `python scripts/build_project_page.py`. A paper-style write-up (contributions, method, ablations and what is still missing for a top-tier submission) is in [`docs/technical_report.md`](docs/technical_report.md).
 
 ## How it works
 
