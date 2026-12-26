@@ -56,6 +56,10 @@ def group_clusters(notes: Sequence[ScheduledNote]) -> List[List[ScheduledNote]]:
     return clusters
 
 
+PIANO_MIDI_MIN = 21
+PIANO_MIDI_MAX = 108
+
+
 def schedule_notes(events: Sequence[dict], staff: int = 1) -> List[ScheduledNote]:
     """Schedule notes for one hand (`staff=1` right, `staff=2` left).
 
@@ -79,6 +83,7 @@ def schedule_notes(events: Sequence[dict], staff: int = 1) -> List[ScheduledNote
                     velocities[pm] = int(note["velocity"])
 
         contacts = event.get("contacts") or []
+        event_onset = float(event.get("onset_sec", event.get("onset", 0.0)))
         if contacts:
             for contact in contacts:
                 if int(contact.get("staff", staff)) != staff:
@@ -90,7 +95,7 @@ def schedule_notes(events: Sequence[dict], staff: int = 1) -> List[ScheduledNote
                 pitch = int(contact["pitch"])
                 if finger not in valid_fingers:
                     continue
-                onset = float(contact.get("strike_time_sec", contact.get("onset_sec", 0.0)))
+                onset = float(contact.get("strike_time_sec", contact.get("onset_sec", event_onset)))
                 if pitch in durations:
                     release = onset + max(0.04, durations[pitch])
                 else:
@@ -114,6 +119,9 @@ def schedule_notes(events: Sequence[dict], staff: int = 1) -> List[ScheduledNote
             vel = velocities.get(pitch, 80)
             raw.append(ScheduledNote(pitch, finger, onset, onset + dur, staff=staff, velocity=vel))
 
+    # Notes outside the 88-key range (A0..C8) have no key to strike; drop them rather than
+    # failing later on a key-geometry lookup.
+    raw = [n for n in raw if PIANO_MIDI_MIN <= n.pitch <= PIANO_MIDI_MAX]
     raw.sort(key=lambda n: (n.onset, n.pitch))
 
     for i, note in enumerate(raw):

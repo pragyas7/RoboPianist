@@ -140,6 +140,8 @@ class BimanualPianoResidualEnv(_BASE_ENV):
             for midi in self.player._key_q
         }
         self._base_act_gain = self.player.model.actuator_gainprm[:, 0].copy()
+        # The finger FSM also modulates damping mid-episode; snapshot it so reset() can undo that.
+        self._base_act_damp = self.player.model.actuator_biasprm[:, 2].copy()
 
         self.observation_space = _make_box(-10.0, 10.0, (self.OBS_DIM,))
         self.action_space = _make_box(-1.0, 1.0, (self.ACT_DIM,))
@@ -205,6 +207,7 @@ class BimanualPianoResidualEnv(_BASE_ENV):
                 g = float(self._base_act_gain[aid]) * gain_scale
                 self.player.model.actuator_gainprm[aid, 0] = g
                 self.player.model.actuator_biasprm[aid, 1] = -g
+                self.player.model.actuator_biasprm[aid, 2] = float(self._base_act_damp[aid])
         self._active_arms = []
         end_times: List[float] = []
         if use_rh and rh_notes:

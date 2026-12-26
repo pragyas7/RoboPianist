@@ -237,15 +237,17 @@ class ChordServo:
         #
         # We convert l_sep into an upper bound with slack:
         #       A_sep q_dot >= l_sep   ⇔  -A_sep q_dot <= -l_sep
-        # Then soften:
-        #       -A_sep q_dot + s_sep <= -l_sep
+        # Then soften (s_sep >= 0 relaxes it: A_sep q_dot + s_sep >= l_sep):
+        #       -A_sep q_dot - s_sep <= -l_sep
+        # (A +s_sep here would *tighten* the row, so a barrier demand beyond the acceleration
+        # limits made the QP infeasible and fell back to a separation-blind command.)
         if n_sep > 0:
-            # -A_sep qdot + s_sep <= -l_sep
+            # -A_sep qdot - s_sep <= -l_sep
             sep_A = sparse.hstack(
                 [
                     -sep_constraints.A,                      # -A_sep on q_dot
                     zrows(n_sep, n_zone + n_guard),         # s_zone, s_guard
-                    sparse.eye(n_sep, format="csc"),        # s_sep
+                    -sparse.eye(n_sep, format="csc"),       # s_sep
                     zrows(n_sep, n_key),                    # sigma_key
                 ]
             )
@@ -339,6 +341,17 @@ class ChordServo:
         res = self.solver.solve()
 
         if res.info.status != "solved":
+            x = getattr(res, "x", None)
+            # Only unconverged-but-feasible statuses carry a usable iterate (an infeasible solve
+            # still returns finite garbage on OSQP 1.x).
+            unconverged = res.info.status in (
+                "solved inaccurate", "maximum iterations reached", "run time limit reached"
+            )
+            if unconverged and x is not None and np.all(np.isfinite(x[: self.n_dof])):
+                # Unconverged (e.g. iteration/time limit while a heavily weighted slack is active):
+                # the last ADMM iterate already points the right way, so keep it within the hard
+                # velocity/acceleration box rather than discarding the separation demand.
+                return np.clip(x[: self.n_dof], min_v, max_v), {"status": "inexact"}
             # Deterministic fallback: damp current velocity toward zero
             return self.prev_q_dot * 0.9, {"status": "fail"}
 
@@ -351,8 +364,7 @@ class ChordServo:
         offset = 0
         s_zone_val = slacks[offset : offset + n_zone] if n_zone else np.array([])
         offset += n_zone
-        s_guard_val = slacks[offset : offset + n_guard] if n_guard else np.array([])
-        offset += n_guard
+        offset += n_guard  # s_guard: reserved, unused
         s_sep_val = slacks[offset : offset + n_sep] if n_sep else np.array([])
         offset += n_sep
         sigma_val = slacks[offset : offset + n_key] if n_key else np.array([])

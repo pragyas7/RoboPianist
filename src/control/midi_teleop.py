@@ -35,7 +35,6 @@ from src.control.gantry_planner import ScheduledNote
 from src.control.ik import (
     KEY_DOWN,
     TY_NOMINAL,
-    TZ_HOVER,
     TZ_PRESS,
 )
 from src.control.player import HandPlayer, calibrate_physical_velocity
@@ -230,6 +229,8 @@ class StreamingPianoTeleop:
             ev_sorted = [TeleopEvent(e.time_sec - shift, e.kind, e.pitch, e.velocity) for e in ev_sorted]
         if max_seconds is not None:
             ev_sorted = [e for e in ev_sorted if e.time_sec <= float(max_seconds)]
+            if not ev_sorted:
+                return TeleopResult(0.0, 0, 0, 0, 100.0, 0.0, [], [], [])
 
         def _ready_joints(arm) -> Dict[str, float]:
             j = arm._idle_joints()

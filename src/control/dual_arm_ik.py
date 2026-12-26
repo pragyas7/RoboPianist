@@ -37,8 +37,8 @@ from src.control.gantry_planner import (
     plan_sustain_pedal_schedule,
     schedule_notes,
 )
-from src.control.ik import KEY_DOWN, TY_NOMINAL, TZ_HOVER, TZ_PRESS
-from src.control.player import HandPlayer, PlayResult, calibrate_physical_velocity
+from src.control.ik import KEY_DOWN, TY_NOMINAL, TZ_HOVER
+from src.control.player import HandPlayer, PlayResult, calibrate_physical_velocity, record_strike_velocity
 from src.control.safety_shield import compute_bimanual_hover
 
 
@@ -411,6 +411,13 @@ class DualArmConcertPlayer:
     PREDICT_ETA_SAFETY = 3.5
     PREDICT_CONTACT_TOL_M = 0.0015
     RH_GANTRY_TO_WRIST = np.array([-0.010, 0.213, 0.0], dtype=float)
+    # Idle-hand parking: default x, clearance beyond the playing hand's planned range, and the
+    # reachable bounds (arm bases sit at x = 0.38 / 0.92; keys span x ~= 0.10-1.29).
+    IDLE_PARK_RH_X = 1.05
+    IDLE_PARK_LH_X = 0.25
+    IDLE_PARK_MARGIN_M = 0.22
+    IDLE_PARK_MIN_X = -0.25
+    IDLE_PARK_MAX_X = 1.55
     LH_GANTRY_TO_WRIST = np.array([+0.010, 0.213, 0.0], dtype=float)
 
     def __init__(self, scene_path: Optional[str] = None, hinged: bool = False) -> None:
@@ -596,25 +603,37 @@ class DualArmConcertPlayer:
 
         active_arms = []
         durations: List[float] = []
+        # An idle hand parks beyond the playing hand's planned lateral range (not at a fixed x
+        # over the keys), so a one-handed piece never sweeps the playing hand into it.
+        planned_tx: List[float] = []
         if rh_notes:
-            _, dr = self.ref_player.rh.init_run(rh_notes)
+            fitted_r, dr = self.ref_player.rh.init_run(rh_notes)
+            planned_tx.extend(p.tx for _, _, p in fitted_r)
             self.ref_player.rh.write_initial_state()
             active_arms.append(self.ref_player.rh)
             durations.append(dr)
-        else:
-            self.ref_player.rh._gantry = np.array([1.05, TY_NOMINAL, TZ_HOVER], dtype=float)
-            self.ref_player.rh._joints = self.ref_player.rh._idle_joints()
-            self.ref_player.rh.write_initial_state()
 
         if lh_notes and self.ref_player.lh is not None:
-            _, dl = self.ref_player.lh.init_run(lh_notes)
+            fitted_l, dl = self.ref_player.lh.init_run(lh_notes)
+            planned_tx.extend(p.tx for _, _, p in fitted_l)
             self.ref_player.lh.write_initial_state()
             active_arms.append(self.ref_player.lh)
             durations.append(dl)
         elif self.ref_player.lh is not None:
-            self.ref_player.lh._gantry = np.array([0.25, TY_NOMINAL, TZ_HOVER], dtype=float)
+            park_l = min(self.IDLE_PARK_LH_X, min(planned_tx, default=1.0) - self.IDLE_PARK_MARGIN_M)
+            self.ref_player.lh._gantry = np.array(
+                [max(park_l, self.IDLE_PARK_MIN_X), TY_NOMINAL, TZ_HOVER], dtype=float
+            )
             self.ref_player.lh._joints = self.ref_player.lh._idle_joints()
             self.ref_player.lh.write_initial_state()
+
+        if not rh_notes:
+            park_r = max(self.IDLE_PARK_RH_X, max(planned_tx, default=0.0) + self.IDLE_PARK_MARGIN_M)
+            self.ref_player.rh._gantry = np.array(
+                [min(park_r, self.IDLE_PARK_MAX_X), TY_NOMINAL, TZ_HOVER], dtype=float
+            )
+            self.ref_player.rh._joints = self.ref_player.rh._idle_joints()
+            self.ref_player.rh.write_initial_state()
 
         if not active_arms:
             raise RuntimeError(f"No notes to play for hands={hands!r}")
@@ -855,6 +874,7 @@ class DualArmConcertPlayer:
                             )
                             vel_out = int(np.clip(round(0.45 * phys_vel + 0.55 * score_vel), 20, 127))
                             open_presses[midi] = (st, vel_out, phys_vel)
+                            record_strike_velocity(active_arms, midi, score_vel, phys_vel)
                     elif depth < 0.0045:
                         key_peak_vel[midi] = 0.0
                         if midi in held_down:

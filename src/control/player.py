@@ -23,31 +23,19 @@ import mujoco
 import numpy as np
 
 from src.control.finger_fsm import (
-    ALIGN_TOL,
-    APPROACH,
     MAX_GANTRY_SPEED,
-    MAX_JOINT_SPEED,
-    MAX_STRIKE_LEAD,
-    MIN_STRIKE_LEAD,
-    SPEED_GATE,
     STRIKE_LEAD,
     ActiveFingerNote as _ActiveFingerNote,
     AdaptiveLeadController as _AdaptiveLeadController,
     AdaptiveVelocityController as _AdaptiveVelocityController,
     select_next_cluster,
-    slew as _slew,
-    slew_joints as _slew_joints,
-    slew_joints_per_key as _slew_joints_per_key,
     step_arm_control,
 )
 from src.control.gantry_planner import (
-    CHORD_WINDOW,
-    MIN_HOLD,
     ScheduledNote,
     estimate_sustain_pedal,
     fit_cluster,
-    group_clusters as _group_clusters,
-    load_events,
+    load_events as load_events,  # re-exported for `from src.control.player import load_events`
     plan_clusters,
     plan_sustain_pedal_schedule,
     schedule_notes,
@@ -55,22 +43,13 @@ from src.control.gantry_planner import (
 from src.control.ik import (
     BLACK_FRONT_Y,
     GANTRY_JOINTS,
-    HOVER_Z_OFFSET,
-    IDLE_CLEAR_Z,
-    IDLE_FINGER_J12,
-    IDLE_FINGER_J3,
     IDLE_THUMB_Q,
     KEY_DOWN,
-    PRESS_DEPTH,
-    PRESS_DEPTH_BLACK,
     STRAY_DEPTH,
     TIP_RADIUS,
     TY_NOMINAL,
     TZ_HOVER,
     TZ_PRESS,
-    WHITE_RETRACT_J12,
-    WHITE_RETRACT_J3,
-    WHITE_RETRACT_THUMB_Q,
     ClusterPose,
     as_joints as _as_joints,
     cluster_gantry_bounds,
@@ -89,6 +68,20 @@ from src.planning.kinematics import resolve_model_path
 
 # Backwards-compatible constant for right hand
 FINGER_ACTUATORS: Dict[int, List[Tuple[str, object]]] = _finger_actuators("rh")
+
+
+def record_strike_velocity(arms, midi: int, score_vel: int, phys_vel: int) -> None:
+    """Feed a measured strike into the striking finger's online velocity calibration."""
+    for arm in arms:
+        if arm._vel_ctrl is None:
+            continue
+        for f in range(1, 6):
+            act = arm._active[f]
+            if act is not None and act.note.pitch == midi:
+                # Only calibrate from the non-fast strikes the multiplier is applied to
+                if not act.is_fast:
+                    arm._vel_ctrl.record(f, act.is_black, score_vel, phys_vel)
+                return
 
 
 def calibrate_physical_velocity(kv_phys: float, is_black: bool, is_thumb: bool = False) -> int:
@@ -398,6 +391,8 @@ class _HandArm:
             for aid in aids:
                 self._base_flex_kp[aid] = float(self.model.actuator_gainprm[aid, 0])
                 self._base_flex_kv[aid] = float(-self.model.actuator_biasprm[aid, 2])
+        # The finger FSM modulates these gains during the run; restore_base_gains() undoes it.
+        self._gains_dirty = True
 
         duration = max(n.release for cl, _, _ in self._fitted for n in cl) + 0.28
         return self._fitted, duration
@@ -485,6 +480,13 @@ class _HandArm:
             if c_idx not in self._seen_clusters:
                 self._intended.extend(cl_kept)
                 self._skipped.extend(cl_skipped)
+        self.restore_base_gains()
+        return self._intended, self._skipped, self._max_travel_z
+
+    def restore_base_gains(self) -> None:
+        """Undo the FSM's per-strike finger gain modulation (no-op outside a run)."""
+        if not getattr(self, "_gains_dirty", False):
+            return
         for aids in self._flex_acts.values():
             for aid in aids:
                 kp0 = self._base_flex_kp[aid]
@@ -492,7 +494,7 @@ class _HandArm:
                 self.model.actuator_gainprm[aid, 0] = kp0
                 self.model.actuator_biasprm[aid, 1] = -kp0
                 self.model.actuator_biasprm[aid, 2] = -kv0
-        return self._intended, self._skipped, self._max_travel_z
+        self._gains_dirty = False
 
     def _command(self, gantry: np.ndarray, joints: Dict[str, float]) -> None:
         for i, name in enumerate(("tx", "ty", "tz")):
@@ -709,6 +711,28 @@ class HandPlayer:
         pedal_intervals: Optional[Sequence[Tuple[float, float]]] = None,
     ) -> PlayResult:
         """Play events in MuJoCo (`hands` in {'right', 'left', 'both'})."""
+        try:
+            return self._play(
+                events, viewer=viewer, realtime=realtime, hands=hands,
+                on_step=on_step, pedal_intervals=pedal_intervals,
+            )
+        except BaseException:
+            # An interrupted run (Ctrl-C, on_step error) must not leave modulated finger gains
+            # behind, or the next init_run would adopt them as its new baseline.
+            for arm in (self.rh, self.lh):
+                if arm is not None:
+                    arm.restore_base_gains()
+            raise
+
+    def _play(
+        self,
+        events: Sequence[dict],
+        viewer: bool,
+        realtime: bool,
+        hands: str,
+        on_step,
+        pedal_intervals: Optional[Sequence[Tuple[float, float]]],
+    ) -> PlayResult:
         use_rh = hands in ("right", "both")
         use_lh = hands in ("left", "both") and self.lh is not None
 
@@ -799,16 +823,7 @@ class HandPlayer:
             return 80, False
 
         def _record_strike_velocity(midi: int, score_vel: int, phys_vel: int) -> None:
-            for arm in active_arms:
-                if arm._vel_ctrl is None:
-                    continue
-                for f in range(1, 6):
-                    act = arm._active[f]
-                    if act is not None and act.note.pitch == midi:
-                        # Only calibrate from the non-fast strikes the multiplier is applied to
-                        if not act.is_fast:
-                            arm._vel_ctrl.record(f, act.is_black, score_vel, phys_vel)
-                        return
+            record_strike_velocity(active_arms, midi, score_vel, phys_vel)
 
         with self._open_viewer(viewer) as view:
             if view is not None:
@@ -987,6 +1002,8 @@ class HandPlayer:
         if not viewer:
             return contextlib.nullcontext(None)
         try:
+            import mujoco.viewer  # submodule is not loaded by `import mujoco`
+
             return mujoco.viewer.launch_passive(self.model, self.data)
         except RuntimeError as exc:
             if "mjpython" in str(exc):

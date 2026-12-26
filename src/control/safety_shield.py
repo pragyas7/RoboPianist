@@ -6,7 +6,7 @@ modular, independently testable, and cleanly separated from finger FSM logic.
 
 from __future__ import annotations
 
-from typing import Optional, Tuple
+from typing import Tuple
 
 import numpy as np
 from scipy import sparse
@@ -78,7 +78,8 @@ def apply_layer_a_shield(
     While the palms overlap in X (hands stacked during a crossing), neither hand may close the
     vertical gap below `Z_STACK_CLEAR_M`; an idle lower hand blocking the upper hand's descent
     yields sideways to the nearer non-overlapping side.
-    Returns True when the OSQP shield actively intervened on this tick.
+    Returns True when the shield intervened on this tick (the OSQP barrier ran or a lift /
+    stacked-hands rule changed a gantry command).
     """
     rh_x = float(rh.data.qpos[rh._joint_q[rh._gantry_map["tx"]]])
     lh_x = float(lh.data.qpos[lh._joint_q[lh._gantry_map["tx"]]])
@@ -112,6 +113,8 @@ def apply_layer_a_shield(
         dtype=float,
     )
     qp_servo.prev_q_dot = qd_g.copy()
+    cmd_before = np.concatenate([rh._gantry, lh._gantry])
+    qp_ran = False
 
     # Pre-emptively lift the idle (or higher) hand vertically when crossing begins (< 68mm),
     # AND keep enforcing X-separation below until vertical clearance (z_band_m) is actually reached!
@@ -170,9 +173,10 @@ def apply_layer_a_shield(
         sep_block = ConstraintBlock(A=A_sep, l=l_sep, u=u_sep)
         rstate = RobotState(q=q_g, q_dot=qd_g, J=np.zeros((6, 6)), ee_pos=q_g[:3], ee_rot=np.eye(3))
         v_safe, _ = qp_servo.step(rstate, q_nom_vel, sep_constraints=sep_block)
+        qp_ran = True
         rh._gantry[0] = rh_x + float(v_safe[0]) * dt
         lh._gantry[0] = lh_x + float(v_safe[3]) * dt
 
     rh._command(rh._gantry, rh._joints)
     lh._command(lh._gantry, lh._joints)
-    return True
+    return qp_ran or not np.array_equal(cmd_before, np.concatenate([rh._gantry, lh._gantry]))
