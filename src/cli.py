@@ -1,19 +1,20 @@
-"""Unified CLI for RoboPianist / CHORD.
+"""Unified `robopianist` command-line interface.
 
-Subcommands:
-    plan     Parse MusicXML -> 2/3-staff sharing -> rolled chords -> Viterbi DP -> Layer C JSON
-    play     Play a plan JSON in MuJoCo (interactive viewer or headless)
-    confirm  Verify key-by-key accuracy and render score/played stereo WAVs
-    render   Render offscreen 3D Shadow Hand video with live 88-key HUD + concert grand WAV
-    bench    Run the 16-piece Conservatory + Official RoboPianist benchmark ladder
-    eval     Run quantitative fingering evaluation (built-in pedagogy suite + optional PIG dataset)
+Run `robopianist --help` for every subcommand. The main ones:
 
-Usage:
-    python -m src.cli plan data/raw/bach-minuet-in-g-major-bwv-anh-114.mxl --out data/processed/bach_plan.json --roll-chords
-    python -m src.cli confirm data/processed/bach_plan.json --hands both
-    python -m src.cli render data/processed/bach_plan.json --out outputs/bach.webp --hands both
-    python -m src.cli bench --tier 3
-    python -m src.cli eval
+    plan        Score (.mxl/.musicxml/.mid) -> fingered, contact-annotated bimanual plan JSON
+    confirm     Headless key-by-key check of a plan + score/played WAVs
+    play        Play a plan in MuJoCo (viewer or headless; gantry, hinged or 62-DOF dual-arm)
+    render      Offscreen video with HUD + audio
+    bench / bench-full / dual-arm / bench-dynamics    Benchmarks writing outputs/*.json
+    report      Render the README benchmark tables from outputs/*.json
+    eval / train-fingering / tune-dp                  Fingering evaluation and training
+    dataset / train-flow / bench-wm / train-rl        Learning tracks
+    teleop / demo / showcase / export-pdf / compare / download-assets
+
+Example:
+    robopianist plan data/raw/bach-minuet-in-g-major-bwv-anh-114.mxl --out data/processed/bach_plan.json --roll-chords
+    robopianist confirm data/processed/bach_plan.json --hands both
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_play.add_argument("--hinged", action="store_true")
     p_play.add_argument("--realtime", action="store_true", help="Pace playback to wall-clock time.")
     p_play.add_argument("--max-qdot", type=float, default=28.0, help="Arm joint velocity limit (rad/s) for --dual-arm.")
-    p_play.add_argument("--hardware-realistic", action="store_true", help="Use KUKA iiwa 3.1 rad/s velocity limits with --dual-arm.")
+    p_play.add_argument("--hardware-realistic", action="store_true", help="Use KUKA iiwa 3.1 rad/s velocity limits with --dual-arm (overrides --max-qdot).")
     p_play.add_argument("--no-viewer", action="store_true", help="Run headless without opening MuJoCo viewer.")
 
     p_conf = sub.add_parser("confirm", help="Confirm key-by-key accuracy and export score/played WAVs.")
@@ -69,11 +70,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--policy-path", default=None, help="Flow checkpoint path when --policy flow.")
 
     p_da = sub.add_parser("dual-arm", help="Benchmark full concert pieces on the true 62-DOF dual-arm robot.")
-    p_da.add_argument("--json-out", default="outputs/dual_arm_bench.json")
+    p_da.add_argument(
+        "--json-out",
+        default=None,
+        help="Results JSON (default: outputs/dual_arm{_tier3,_hinged,_kuka31}_bench.json by flags).",
+    )
     p_da.add_argument("--tier3", action="store_true", help="Include 4 Tier 3 virtuoso concert pieces.")
     p_da.add_argument("--hinged", action="store_true", help="Use 62-DOF back-pivoted hinged-key piano scene.")
     p_da.add_argument("--max-qdot", type=float, default=28.0, help="Arm joint velocity cap (rad/s).")
-    p_da.add_argument("--hardware-realistic", action="store_true", help="Cap arm joints at KUKA iiwa 3.1 rad/s spec.")
+    p_da.add_argument("--hardware-realistic", action="store_true", help="Cap arm joints at KUKA iiwa 3.1 rad/s spec (overrides --max-qdot).")
 
     p_dyn = sub.add_parser("bench-dynamics", help="Benchmark physical key-strike velocity calibration (ppp-fff) & CC64 pedaling.")
     p_dyn.add_argument("--json-out", default="outputs/dynamics_bench.json")
@@ -112,6 +117,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_nf.add_argument("--epochs", type=int, default=45)
     p_nf.add_argument("--lr", type=float, default=2e-3)
     p_nf.add_argument("--weight", type=float, default=0.85)
+    p_nf.add_argument("--seed", type=int, default=0, help="Offset added to every training seed.")
     p_nf.add_argument("--out", default="outputs/neural_fingering.pt")
     p_nf.add_argument("--json-out", default="outputs/fingering_bench.json")
 
@@ -219,6 +225,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf.add_argument("--out", default=None, help="Output PDF path (defaults to <plan>_plan.pdf).")
     p_pdf.add_argument("--title", default=None, help="Optional custom figure title.")
 
+    p_rep = sub.add_parser("report", help="Render the README benchmark tables from outputs/*.json.")
+    p_rep.add_argument("--section", action="append", default=None, help="Only this section (repeatable).")
+
     p_dl = sub.add_parser("download-assets", help="Check or download optional pretrained checkpoints and SoundFont.")
     p_dl.add_argument("--check", action="store_true", help="Show local presence and sizes of optional assets.")
     p_dl.add_argument("--release-url", default=None, help="Base URL hosting asset files (GitHub Releases / HuggingFace).")
@@ -226,6 +235,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_dl.add_argument("--force", action="store_true", help="Overwrite existing local files.")
 
     return parser
+
+
+def _plan_pedal_intervals(plan_path: str):
+    """Explicit sustain-pedal intervals stored in a plan JSON (as `confirm` uses), if any."""
+    import json
+
+    if not plan_path.lower().endswith(".json"):
+        return None
+    try:
+        with open(plan_path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if isinstance(raw, dict) and raw.get("pedal_intervals"):
+        return [(float(a), float(b)) for a, b in raw["pedal_intervals"]]
+    return None
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -248,8 +273,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         from src.control.player import HandPlayer, load_events
 
         events = load_events(args.plan)
+        pedal_intervals = _plan_pedal_intervals(args.plan)
         if args.policy == "flow":
             from scripts.train_flow_generalist import play_with_flow_policy
+
+            ignored = [
+                flag for flag, on in (
+                    ("--realtime", args.realtime),
+                    ("--hardware-realistic", args.hardware_realistic),
+                    ("--max-qdot", args.max_qdot != 28.0),
+                ) if on
+            ]
+            if ignored:
+                print(f"Note: {', '.join(ignored)} not supported with --policy flow; ignoring.")
 
             res = play_with_flow_policy(
                 events,
@@ -269,11 +305,19 @@ def main(argv: Optional[List[str]] = None) -> int:
                 viewer=not args.no_viewer,
                 realtime=args.realtime,
                 max_qdot=qdot,
+                pedal_intervals=pedal_intervals,
             ).play
         else:
-            model_path = "assets/scene_shadow_hinged.xml" if args.hinged else None
+            import os
+
+            repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+            model_path = os.path.join(repo_root, "assets", "scene_shadow_hinged.xml") if args.hinged else None
             res = HandPlayer(model_path=model_path).play(
-                events, viewer=not args.no_viewer, realtime=args.realtime, hands=args.hands
+                events,
+                viewer=not args.no_viewer,
+                realtime=args.realtime,
+                hands=args.hands,
+                pedal_intervals=pedal_intervals,
             )
         print(
             f"Played {res.duration:.2f}s | strikes={len(res.strikes)} | "
@@ -311,8 +355,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         from scripts.bench_dual_arm import run_dual_arm_benchmark
 
         qdot = 3.1 if args.hardware_realistic else args.max_qdot
+        custom_qdot = not args.hardware_realistic and args.max_qdot != 28.0
+        suffix = "".join(
+            tag for tag, on in (
+                ("_tier3", args.tier3),
+                ("_hinged", args.hinged),
+                ("_kuka31", args.hardware_realistic),
+                (f"_qdot{args.max_qdot:g}", custom_qdot),
+            ) if on
+        )
         run_dual_arm_benchmark(
-            json_out=args.json_out,
+            json_out=args.json_out or f"outputs/dual_arm{suffix}_bench.json",
             include_tier3=args.tier3,
             hinged=args.hinged,
             max_qdot=qdot,
@@ -391,6 +444,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "--weight", str(args.weight),
             "--out", args.out,
             "--json-out", args.json_out,
+            "--seed", str(args.seed),
         ]
         if args.pig_dir:
             nf_argv.extend(["--pig-dir", args.pig_dir])
@@ -586,6 +640,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         pdf_out = args.out or (os.path.splitext(args.plan)[0] + "_plan.pdf")
         plot_plan_to_pdf(args.plan, pdf_out, title=args.title)
         return 0
+
+    if args.command == "report":
+        from scripts.report_tables import main as report_main
+
+        rep_argv: List[str] = []
+        for sec in args.section or []:
+            rep_argv.extend(["--section", sec])
+        return report_main(rep_argv)
 
     if args.command == "download-assets":
         from src.assets_cli import main as assets_main
