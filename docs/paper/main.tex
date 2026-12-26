@@ -1,0 +1,266 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.75in,columnsep=0.25in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\usepackage{caption}
+\input{numbers}
+\raggedbottom
+
+\title{Reading and Performing Piano Scores with Simulated Dexterous Hands:\\
+a Model-Based Pipeline, and What Learning Adds to It}
+\author{Anonymous authors\\ \small Code, data and every command: \url{https://github.com/pragyas7/RoboPianist}}
+\date{}
+
+\begin{document}
+\twocolumn[{%
+\maketitle
+\vspace{-1.5em}
+\begin{center}
+\includegraphics[width=0.49\textwidth]{../media/hero_dual_arm_bach.jpg}\hfill
+\includegraphics[width=0.49\textwidth]{../media/campanella.jpg}
+\captionof{figure}{Left: the 62-DOF robot (two 7-DOF arms carrying Shadow Hands) playing Bach's Minuet
+in G. Right: gantry-mounted Shadow Hands in Liszt's La Campanella, with the falling-notes view used in
+our videos (right hand gold, left hand blue). Videos: see the repository.}
+\label{fig:teaser}
+\end{center}
+\vspace{1em}
+}]
+
+\begin{abstract}
+We present a system that takes a piano score (MusicXML or MIDI) and performs it with simulated
+Shadow Hands in MuJoCo, pressing physical keys under full gravity, both on gantry-mounted hands and
+on a 62-DOF robot with two 7-DOF arms. A model-based pipeline---score ingestion, kinematics-aware
+fingering, lookahead hand planning, a 1\,kHz per-finger strike controller and a control-barrier
+safety shield---hits \consPct\% of notes on a 16-piece benchmark from Bach to Liszt, with
+\consStrays{} wrong keys, and \fullPct\% of the \fullNotes{} notes of four complete concert works. On
+the 62-DOF robot it hits \daPct\% of notes, and \kukaPct\% with every arm joint held to a real KUKA
+iiwa's 3.1\,rad/s. Ablations attribute safety almost entirely to the barrier: without it and the
+crossing hover the palms collide during \ablNoSafetyContacts{} simulation steps. We then ask what
+learning adds on top. A mirror-equivariant flow-matching policy imitating the controller plays
+\heldN{} held-out works at a mean frame F1 of \heldFlow{} (95\% CI \heldFlowLo--\heldFlowHi; the
+controller scores \heldCtrl), and a tactile TD-MPC2 world model adapts to severely perturbed physics
+in six rollouts, recovering \wmMean/\wmPlanned{} notes where the controller hits \wmBase{} and
+model-free search \wmES. All results are regenerated from code by one command.
+\end{abstract}
+
+
+
+\begin{table}[t]
+\centering
+\small
+\caption{Classical controller across embodiments (notes hit, frame and onset F1, wrong keys).}
+\label{tab:summary}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Setting & Hit (\%) & Frame & Onset & Wrong \\
+\midrule
+16 excerpts, gantry & \consPct & \consFrame & \consOnset & \consStrays \\
+4 full works, gantry & \fullPct & \fullFrame & \fullOnset & \fullStrays \\
+6 pieces, dual-arm & \daPct & \daFrame & \daOnset & \daStrays \\
+\quad arm joints $\le$ 3.1\,rad/s & \kukaPct & \kukaFrame & \kukaOnset & \kukaStrays \\
+\quad 10 pieces incl.\ Tier 3 & \tierPct & \tierFrame & \tierOnset & \tierStrays \\
+\quad hinged keys & \hingedPct & \hingedFrame & \hingedOnset & \hingedStrays \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Introduction}
+Playing the piano is a demanding test of dexterous control: ten fingers must strike specific
+keys within tens of milliseconds, hold them for prescribed durations, and travel across a
+1.2\,m keyboard, often with the two hands crossing. RoboPianist~\cite{zakka2023robopianist}
+turned this into a benchmark for reinforcement learning, where each piece is learned separately
+with human fingering annotations; recent work scales imitation to many songs and reports zero-shot
+play on unseen music~\cite{zhao2024rp1m,chen2025omnipianist}.
+
+We take the complementary, model-based route and ask two questions. First, how far does
+a carefully engineered pipeline get on real repertoire, at full length and with physical keys?
+Second, once such a pipeline exists, what do learned components add to it? Our contributions:
+\begin{itemize}
+\item A complete score-to-performance system, evaluated at full length on virtuoso repertoire, on two
+embodiments (gantry hands and a 62-DOF dual-arm robot) and two key mechanisms.
+\item A \emph{predictive strike trigger} that commits each finger while the hand is still converging
+in fast passages, and a velocity-level \emph{control barrier} for bimanual palm separation; ablations
+quantify both.
+\item A leakage-controlled study of learning on top of the controller: a zero-shot flow-matching
+policy evaluated on \heldN{} works checked against its training data by musical identity, an adaptive
+world model evaluated inside and outside its pretraining ranges, and a learned fingering scorer.
+\end{itemize}
+
+\section{Related work}
+RoboPianist~\cite{zakka2023robopianist} introduced simulated bimanual piano playing with Shadow Hands
+and the 20\,Hz frame-level F1 we report. RP1M~\cite{zhao2024rp1m} collected a million-trajectory
+dataset with automatically discovered fingering, and OmniPianist~\cite{chen2025omnipianist} trains a
+flow-matching transformer on it, reporting a mean F1 of 0.55 on 100 novel songs. Our policy builds on
+flow matching~\cite{lipman2023flow}, transformer backbones~\cite{peebles2023dit}, action
+chunking~\cite{zhao2023act} and DAgger~\cite{ross2011dagger}; our adaptation study on
+TD-MPC2~\cite{hansen2024tdmpc2}; the shield on control barrier functions~\cite{ames2019cbf} solved with
+OSQP~\cite{stellato2020osqp}; fingering evaluation on PIG~\cite{nakamura2020pig}. Simulation uses
+MuJoCo~\cite{todorov2012mujoco} with Menagerie hand models~\cite{menagerie2022}; scores are parsed with
+music21~\cite{cuthbert2010music21}.
+
+\paragraph{Comparability.} Our numbers are measured in our own scene with our own scores; the
+official RoboPianist environment differs in hand mounting, piano model and reward, so the learned
+agents above are not directly comparable. We return to this in \S\ref{sec:limits}.
+
+\section{System}
+\paragraph{Score ingestion.} Notes, ties, tempo maps with rubato, dynamics and hairpins (applied to
+every staff of an instrument), ornaments, grace notes and pedal marks are extracted from MusicXML or
+MIDI. Performed MIDI is read unquantized and notes of a human-spread chord within 35\,ms are gathered
+onto the chord's first attack.
+
+\paragraph{Fingering.} A Viterbi dynamic program assigns a finger to every note per hand. Its costs
+come from the Shadow Hand's measured reach and held-note voice leading; chord tones out of one hand's
+reach are handed to the other hand when it is free (two-staff sharing), and chords no hand can span are
+rolled.
+
+\paragraph{Planning and control.} Hand (gantry) targets are planned ahead of the music so each hand
+is already travelling to the next chord while the current one sounds. Each finger then runs a
+strike/hold/release state machine at 1\,kHz with an online-adapted strike lead. In fast passages a
+finger would normally wait until the hand is aligned with its key; the \emph{predictive trigger}
+instead commits the strike while the hand converges, gating each finger's descent every tick on
+\begin{equation}
+\max_{a\in\{x,y\}}\;\kappa\,\frac{\lvert e_a\rvert-\tau}{\lvert \dot{x}_a\rvert} \;\le\; t^{\text{contact}}_{f},
+\end{equation}
+where $e_a$ is the hand's remaining error on axis $a$ (converging at speed $\dot{x}_a$), $\tau=2.5$\,mm
+is the contact tolerance, and $\kappa=1.65$ inflates the constant-velocity arrival estimate to its
+measured 95th-percentile ratio for the decelerating gantry. Each finger compares this against its own
+time to key contact $t^{\text{contact}}_{f}$, so the slow thumb starts early and quick fingers wait.
+
+\paragraph{Bimanual safety.} With $\Delta x$ the lateral gantry separation, a quadratic program
+projects the nominal hand velocities onto a soft control barrier,
+\begin{equation}
+v_{\text{rh}}-v_{\text{lh}} + s \;\ge\; \gamma\,(d_{\min}-\Delta x),\qquad s\ge 0,
+\end{equation}
+with a heavily weighted slack $s$ ($\gamma=60\,\mathrm{s^{-1}}$, $d_{\min}=79$\,mm). While the palms
+overlap laterally (hands stacked in a crossing) neither hand may close the vertical gap, and an idle
+hand is lifted (\emph{crossing hover}) or yields sideways.
+
+\paragraph{Dual-arm robot.} The same plan drives two 7-DOF arms through a whole-body SE(3) QP inverse
+kinematics with joint position and velocity limits and wrist and elbow clearance, with gravity
+compensation. Under the 3.1\,rad/s hardware limit the arms follow a velocity-bounded reference with
+a lookahead lift arc during long leaps.
+
+\section{Learning on top of the controller}
+\paragraph{Zero-shot policy.} The two Shadow Hands are exact mirror images, so a single policy acts
+for both in a canonical (mirrored) frame. A 5.1M-parameter transformer predicts 8-step action chunks
+at 40\,Hz from a 120-dimensional observation of upcoming notes, fingering and tactile state, trained
+with flow matching on the controller's playing (316{,}648 frames from 62 pieces) and two rounds of
+DAgger. At test time no controller is in the loop.
+
+\paragraph{Adaptive world model.} A 1.18M-parameter TD-MPC2 model with a tactile system-identification
+context is pretrained on domain-randomized physics (key stiffness, actuator gain, key damping, lateral
+drift) and plans residual corrections with MPPI after six adaptation rollouts. Training context is
+sampled causally, matching test time.
+
+\section{Experiments}
+\paragraph{Metrics.} \emph{Frame F1} compares pressed keys with the target on a 20\,Hz
+grid~\cite{zakka2023robopianist}; \emph{onset F1} is a one-to-one $\pm$50\,ms onset
+match~\cite{raffel2014mireval}. We report both against the planner's notes and, to avoid rewarding the
+planner for dropping or rolling notes, against the written score. A key counts as pressed at 9 of
+its 12\,mm travel. All runs are deterministic.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/per_piece.pdf}
+\caption{The 16-piece benchmark (excerpts of 9--26\,s). Notes hit: \consHit{} (\consPct\%),
+\consFull/16 pieces complete, \consStrays{} wrong keys, 0 palm contacts.}
+\label{fig:perpiece}
+\end{figure}
+
+\paragraph{Benchmark and full-length works.} Fig.~\ref{fig:perpiece} shows the 16-piece benchmark:
+mean frame F1 \consFrame{} (\consPedal{} counting the sustain pedal) and onset F1 \consOnset; against
+the written score, \consRawFrame{} and \consRawOnset. The lowest frame F1 comes from the 3-staff Pas de
+deux and the Revolutionary \'Etude, whose notes last about one 20\,Hz frame. On four complete concert
+works (Ballade No.~1, Winter Wind, La Campanella, Pas de deux; \fullNotes{} notes) the controller hits
+\fullHit{} (\fullPct\%) with \fullStrays{} wrong keys; most misses are fast repeated notes re-struck every
+64--96\,ms.
+
+\paragraph{Dual-arm robot.} Table~\ref{tab:summary} summarizes all settings. On six pieces the 62-DOF robot hits \daHit{} (\daPct\%) with no palm
+collision or joint-limit violation, \kukaPct\% with arm joints capped at 3.1\,rad/s, \tierPct\% on a
+10-piece set including the hardest works, and \hingedPct\% on hinged keys.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/ablations.pdf}
+\caption{Ablations: paired per-piece change in onset F1 when one component is disabled (16 pieces,
+bootstrap 95\% CI).}
+\label{fig:ablations}
+\end{figure}
+
+\paragraph{Ablations.} Disabling the shield and the crossing hover together lets the palms collide in
+\ablNoSafetyContacts{} simulation steps (shield alone: \ablNoShieldContacts; hover alone:
+\ablNoHoverContacts) at almost no cost in accuracy, so the safety layer is close to free. Two-staff
+chord sharing is the largest accuracy component (Fig.~\ref{fig:ablations}; frame F1 \ablFullFrame{}
+$\to$ \ablNoSharingFrame). The predictive trigger acts where intended: on the Revolutionary \'Etude
+onset F1 falls from \predRevOn{} to \predRevOff{} without it. Chord rolling is a trade-off: without it
+\ablNoRollingOmitted{} unreachable notes are dropped, and planner-relative metrics rise
+(\ablNoRollingFrame{} frame F1) because rolled notes are deliberately late; against the written score
+the comparison is \ablFullRawFrame{} with rolling versus \ablNoRollingRawFrame{} without.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.72\linewidth]{figures/zero_shot.pdf}
+\caption{Zero-shot policy against the controller on \heldN{} held-out works (one point per work,
+20\,s excerpts). Points below the diagonal are works the policy plays worse.}
+\label{fig:zeroshot}
+\end{figure}
+
+\paragraph{Zero-shot policy.} Three test pieces are too few to estimate generalization, so we
+evaluate on \heldN{} further music21 works absent from training, comparing works rather than files (a
+movement stored in two formats, or a corpus copy of a built-in score, is excluded). The policy reaches a
+mean frame F1 of \heldFlow{} (95\% CI \heldFlowLo--\heldFlowHi) against \heldCtrl{} for the controller
+(Fig.~\ref{fig:zeroshot}), but finds only \heldFlowHitPct\% of notes (controller \heldCtrlHitPct\%), with
+onset F1 \heldFlowOnset{} against \heldCtrlOnset{} and many wrong keys. The policy trails the
+controller on almost every work, and the gap grows with difficulty.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/adaptation.pdf}
+\caption{Adaptation under perturbed physics: fraction of notes hit by the nominal controller (gray),
+model-free ES with the same budget (orange) and TD-MPC2 after six rollouts (blue; small dots are
+\wmSeeds{} seeds). ``Out of range'' conditions lie outside the pretraining randomization.}
+\label{fig:adapt}
+\end{figure}
+
+\paragraph{Adaptation.} With keys 65\% stiffer, actuators 45\% weaker and a 7\,mm drift, the
+controller hits \wmBase/\wmPlanned{} notes of a Chopin passage; TD-MPC2 recovers \wmMean{} (range
+\wmMin--\wmMax{} over \wmSeeds{} seeds) and model-free ES \wmES{} (Fig.~\ref{fig:adapt}). The figure
+separates conditions inside the pretraining ranges from those outside them.
+
+\paragraph{Dynamics and fingering.} Measured strike velocity tracks a ppp--fff staircase closely
+(Pearson $r=\dynStair$) but repertoire only moderately (mean $r=\dynRep$): fast passages vary from
+strike to strike. A learned fingering scorer raises agreement with held-out human fingerings from
+\fgSym{} to \fgNeural/\fgNotes{} notes (\fgSeeds{} seeds) but is worse than the symbolic DP under
+pattern-family-disjoint cross-validation (\fgCvNeural{} vs \fgCvSym/\fgCvNotes): with so few
+annotated pieces it does not generalize across patterns.
+
+\section{Limitations}
+\label{sec:limits}
+Everything here is in simulation. Our scene and scores differ from the official RoboPianist
+environment, so a head-to-head comparison with published learned agents requires porting the
+controller to that environment, which we have not done. The zero-shot evaluation covers mostly
+Classical-era works. The fingering is the planner's, so the zero-shot policy is not independent of
+the pipeline it imitates; a fingering-free variant trained identically is markedly worse. Remaining
+misses concentrate on fast repeated notes and finger substitutions on black keys, whose posture flip
+takes longer than the time between notes.
+
+\section{Conclusion}
+A model-based pipeline plays demanding repertoire at full length with physical keys on two
+embodiments, and its safety layer costs almost nothing. Learning adds most where the model is wrong
+(perturbed physics), and least where the model is already right: an imitation policy still trails its
+teacher on unseen music.
+
+\paragraph{Reproducibility.} Every figure and number in this paper is generated from result files by
+\texttt{python scripts/make\_figures.py}; the benchmark commands are listed in the repository README.
+
+\small
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}
