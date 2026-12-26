@@ -178,6 +178,27 @@ def _load_or_plan_events(
 
 
 
+# Camera presets (the look-at x follows the hands during playback). All views are from the
+# player's side, so low notes are on the left as on the HUD keyboard.
+#   player:   gantry: elevated view over the hands; dual-arm: three-quarter view of arms and hands
+#   overhead: near top-down
+#   side:     the original low three-quarter view from behind the hands
+CAMERA_PRESETS: Dict[str, Dict[str, Dict[str, object]]] = {
+    "player": {
+        "gantry": {"azimuth": 95.0, "elevation": -55.0, "distance": 0.70, "lookat": [0.65, -0.09, -0.01]},
+        # Dual-arm: three-quarter view from the bass end, arms in profile and keys receding
+        "dual_arm": {"azimuth": 150.0, "elevation": -30.0, "distance": 1.40, "lookat": [0.68, -0.26, 0.10]},
+    },
+    "overhead": {
+        "gantry": {"azimuth": 90.0, "elevation": -75.0, "distance": 0.80, "lookat": [0.65, -0.08, 0.0]},
+        "dual_arm": {"azimuth": 90.0, "elevation": -75.0, "distance": 1.25, "lookat": [0.65, -0.20, 0.02]},
+    },
+    "side": {
+        "gantry": {"azimuth": 110.0, "elevation": -34.0, "distance": 0.92, "lookat": [0.68, -0.10, 0.04]},
+        "dual_arm": {"azimuth": 112.0, "elevation": -28.0, "distance": 1.45, "lookat": [0.65, -0.30, 0.14]},
+    },
+}
+
 CLIP_TAIL_SEC = 1.0
 
 
@@ -225,7 +246,11 @@ def render_plan_video(
     neural_weight: float = 0.85,
     policy: str = "nominal",
     policy_path: Optional[str] = None,
+    camera: str = "player",
+    hud: bool = True,
 ) -> Dict[str, object]:
+    if camera not in CAMERA_PRESETS:
+        raise ValueError(f"camera must be one of {sorted(CAMERA_PRESETS)}, got {camera!r}")
     events, explicit_pedal = _load_or_plan_events(
         plan_path, window=window, neural_model=neural_model, neural_weight=neural_weight
     )
@@ -279,11 +304,13 @@ def render_plan_video(
                 break
 
     renderer = mujoco.Renderer(model, height=height, width=width)
+    preset = CAMERA_PRESETS[camera]["dual_arm" if dual_arm else "gantry"]
     cam = mujoco.MjvCamera()
-    cam.azimuth = 112.0 if dual_arm else 110.0
-    cam.elevation = -28.0 if dual_arm else -34.0
-    cam.distance = 1.45 if dual_arm else (0.92 if hands == "both" else 0.70)
-    cam.lookat[:] = [0.65, -0.30, 0.14] if dual_arm else [0.68, -0.10, 0.04]
+    cam.azimuth, cam.elevation = preset["azimuth"], preset["elevation"]
+    cam.distance = preset["distance"] * (1.0 if hands == "both" else 0.85)
+    cam.lookat[:] = preset["lookat"]
+    scene_opt = mujoco.MjvOption()
+    scene_opt.sitegroup[:] = 0  # hide key/fingertip marker sites
 
     dt = float(model.opt.timestep)
     stride = max(1, int(round(1.0 / (fps * dt))))
@@ -354,12 +381,14 @@ def render_plan_video(
             if sim_data.qpos.shape == data_vis.qpos.shape:
                 data_vis.qpos[:] = sim_data.qpos
                 mujoco.mj_forward(model, data_vis)
-            renderer.update_scene(data_vis, camera=cam)
+            renderer.update_scene(data_vis, camera=cam, scene_option=scene_opt)
         else:
-            renderer.update_scene(sim_data, camera=cam)
+            renderer.update_scene(sim_data, camera=cam, scene_option=scene_opt)
         raw_frame = renderer.render().copy()
         ped_down = any(d <= t <= u for d, u in pedal_est)
-        frames.append(_draw_hud(raw_frame, t, est_dur, pressed_states, ped_down, upcoming_notes=roll_notes))
+        frames.append(
+            _draw_hud(raw_frame, t, est_dur, pressed_states, ped_down, upcoming_notes=roll_notes) if hud else raw_frame
+        )
 
     data_vis = mujoco.MjData(model)
     if policy == "flow":
@@ -516,6 +545,8 @@ def main() -> None:
     parser.add_argument("--neural-weight", type=float, default=0.85)
     parser.add_argument("--policy", choices=("nominal", "flow"), default="nominal")
     parser.add_argument("--policy-path", default=None, help="Checkpoint path when --policy flow.")
+    parser.add_argument("--camera", choices=sorted(CAMERA_PRESETS), default="player", help="Camera preset.")
+    parser.add_argument("--no-hud", action="store_true", help="Plain 3D view without the falling-notes HUD.")
     args = parser.parse_args()
     render_plan_video(
         args.plan,
@@ -532,6 +563,8 @@ def main() -> None:
         neural_weight=args.neural_weight,
         policy=args.policy,
         policy_path=args.policy_path,
+        camera=args.camera,
+        hud=not args.no_hud,
     )
 
 

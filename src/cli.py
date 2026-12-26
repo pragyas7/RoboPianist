@@ -62,12 +62,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--width", type=int, default=960)
     p_ren.add_argument("--height", type=int, default=540)
     p_ren.add_argument("--max-seconds", type=float, default=None)
+    p_ren.add_argument("--window", nargs=2, type=float, default=None, metavar=("START", "END"),
+                       help="Render only this excerpt of a score (seconds).")
     p_ren.add_argument("--dual-arm", action="store_true", help="Render on true 62-DOF dual 7-DOF arms + Shadow Hands.")
     p_ren.add_argument("--hinged", action="store_true", help="Use back-pivoted hinged piano keys scene.")
     p_ren.add_argument("--neural-model", default=None, help="Optional Z2 NeuralTransitionScorer checkpoint.")
     p_ren.add_argument("--neural-weight", type=float, default=0.85)
     p_ren.add_argument("--policy", choices=("nominal", "flow"), default="nominal")
     p_ren.add_argument("--policy-path", default=None, help="Flow checkpoint path when --policy flow.")
+    p_ren.add_argument("--camera", choices=("player", "overhead", "side"), default="player", help="Camera preset.")
+    p_ren.add_argument("--no-hud", action="store_true", help="Plain 3D view without the falling-notes HUD.")
 
     p_da = sub.add_parser("dual-arm", help="Benchmark full concert pieces on the true 62-DOF dual-arm robot.")
     p_da.add_argument(
@@ -342,12 +346,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             width=args.width,
             height=args.height,
             max_seconds=args.max_seconds,
+            window=tuple(args.window) if args.window else None,
             dual_arm=args.dual_arm,
             hinged=args.hinged,
             neural_model=args.neural_model,
             neural_weight=args.neural_weight,
             policy=args.policy,
             policy_path=args.policy_path,
+            camera=args.camera,
+            hud=not args.no_hud,
         )
         return 0
 
