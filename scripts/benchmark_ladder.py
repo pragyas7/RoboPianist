@@ -127,6 +127,32 @@ def prepare_entry_events(
     return all_ev, hands
 
 
+def raw_score_notes(entry: LadderEntry, full: bool = False, hands: str = "both") -> List[Tuple[int, float, float]]:
+    """Every written note in the excerpt as (pitch, onset, release), before the planner touches it.
+
+    Uses the same windowing and time shift as `prepare_entry_events`, but no two-staff sharing,
+    chord rolling or fingering, so notes the planner drops count as misses and rolled notes are
+    judged against their written onsets (a planner-independent reference).
+    """
+    score = parse_score(entry.score_path)
+    events = [vars(e) for e in notes_to_events(extract_note_table(score))]
+    shift = 0.0
+    if not full and entry.window is not None:
+        t_lo, t_hi = entry.window
+        events = [e for e in events if t_lo <= e["onset_sec"] <= t_hi]
+        if events:
+            shift = min(e["onset_sec"] for e in events) - 0.35
+    staffs = {"right": (1,), "left": (2,)}.get(hands, (1, 2))
+    out: List[Tuple[int, float, float]] = []
+    for e in events:
+        if int(e["staff"]) not in staffs:
+            continue
+        onset = float(e["onset_sec"]) - shift
+        for n in e.get("notes") or []:
+            out.append((int(n["pitch_midi"]), onset, onset + max(0.04, float(n.get("duration_sec", 0.25)))))
+    return out
+
+
 def extract_entry_pedal_intervals(
     entry: LadderEntry, full: bool = False
 ) -> Optional[List[Tuple[float, float]]]:
@@ -201,6 +227,8 @@ def run_entry(
         fps=20.0,
         onset_tol=0.050,
     )
+    raw_tuples = raw_score_notes(entry, full=full, hands=hands)
+    f1_raw = compute_robopianist_f1(raw_tuples, res.key_roll_20hz, res.strikes, fps=20.0, onset_tol=0.050)
     pedal_pct = (
         100.0 * float(np.mean(res.pedal_roll_20hz))
         if res.pedal_roll_20hz is not None and len(res.pedal_roll_20hz) > 0
@@ -225,6 +253,12 @@ def run_entry(
         "pedal_pct": round(pedal_pct, 1),
         "onset_f1": f1m.onset_f1,
         "onset_mae_ms": f1m.onset_mae_ms,
+        # Against the written score (planner-independent): dropped notes are misses, rolled
+        # notes are judged at their written onsets
+        "raw_notes": len(raw_tuples),
+        "raw_frame_f1": f1_raw.frame_f1,
+        "raw_onset_f1": f1_raw.onset_f1,
+        "raw_onset_recall": f1_raw.onset_recall,
         "omitted": len(omitted),
         "strays": len(res.strays),
         "stray_list": res.strays,
@@ -307,6 +341,8 @@ def main() -> None:
                     "mean_frame_f1_20hz": round(mean_frame_f1, 4),
                     "mean_sounding_f1_20hz": round(mean_sounding_f1, 4),
                     "mean_onset_f1_50ms": round(mean_onset_f1, 4),
+                    "mean_raw_frame_f1_20hz": round(float(np.mean([r["raw_frame_f1"] for r in results])), 4) if results else 0.0,
+                    "mean_raw_onset_f1_50ms": round(float(np.mean([r["raw_onset_f1"] for r in results])), 4) if results else 0.0,
                     "total_matched": totals[0],
                     "total_planned": totals[1],
                     "total_omitted": totals[2],
