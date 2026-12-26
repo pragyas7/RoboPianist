@@ -36,6 +36,7 @@ import numpy as np
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from scripts.benchmark_ladder import CONSERVATORY_SUITE, LEGACY_SUITE, LadderEntry, prepare_entry_events
+from src.paths import resolve_repo_path
 from src.control.player import KEY_DOWN, TY_NOMINAL, TZ_PRESS, HandPlayer, schedule_notes
 
 # Compact 50-DOF key-anchored bimanual actuated target layout:
@@ -642,7 +643,13 @@ def collect_score_entries(
     music21_corpus: int = 0,
     window: Optional[tuple] = (0.0, 22.0),
 ) -> List[LadderEntry]:
-    """Assemble unique score entries from Conservatory + Legacy + music21.corpus + optional GiantMIDI."""
+    """Assemble unique score entries from Conservatory + Legacy + music21.corpus + optional GiantMIDI.
+
+    `max_pieces` (0 = no cap) bounds the built-in pieces plus `extra_dir` pieces together. With
+    `all_builtin` every built-in piece is kept and the cap only limits `extra_dir` pieces.
+    music21 corpus pieces are bounded by `music21_corpus` alone, so asking for them is never
+    silently undone by the cap.
+    """
     entries: List[LadderEntry] = []
     seen_paths = set()
 
@@ -653,9 +660,11 @@ def collect_score_entries(
                 pool.append(e)
 
     for e in pool:
-        if os.path.exists(e.score_path) and e.score_path not in seen_paths:
+        if os.path.exists(resolve_repo_path(e.score_path)) and e.score_path not in seen_paths:
             seen_paths.add(e.score_path)
             entries.append(e)
+    if max_pieces > 0 and not all_builtin:
+        entries = entries[:max_pieces]
 
     if music21_corpus > 0:
         for e in collect_music21_corpus_entries(max_corpus=music21_corpus, window=window):
@@ -668,15 +677,17 @@ def collect_score_entries(
         found: List[str] = []
         for pat in patterns:
             found.extend(sorted(glob.glob(os.path.join(extra_dir, pat), recursive=True)))
+        n_capped = sum(1 for e in entries if e.tier != "Corpus")  # built-ins count toward the cap
         for sp in found:
             if sp in seen_paths:
                 continue
+            if max_pieces > 0 and n_capped >= max_pieces:
+                break
+            n_capped += 1
             seen_paths.add(sp)
             title = os.path.splitext(os.path.basename(sp))[0]
             entries.append(LadderEntry("Extra", title, sp, "both", window))
 
-    if max_pieces > 0:
-        return entries[:max_pieces]
     return entries
 
 
@@ -862,7 +873,7 @@ def generate_mirror_dataset(
 ) -> dict:
     """Generate large-scale Z2 mirror-equivariant single-hand dataset (optionally parallelized)."""
     t0 = time.perf_counter()
-    valid_entries = [e for e in entries if os.path.exists(e.score_path)]
+    valid_entries = [e for e in entries if os.path.exists(resolve_repo_path(e.score_path))]
     tasks = [(e, idx, sample_hz, full, max_sec, obs_version) for idx, e in enumerate(valid_entries)]
 
     trajs: Dict[int, dict] = {}
@@ -952,7 +963,7 @@ def generate_dataset(
     total_sim_sec = 0.0
 
     for idx, entry in enumerate(entries):
-        if not os.path.exists(entry.score_path):
+        if not os.path.exists(resolve_repo_path(entry.score_path)):
             continue
         traj = record_entry_trajectory(entry, len(names), sample_hz=sample_hz, full=full)
         if not traj:

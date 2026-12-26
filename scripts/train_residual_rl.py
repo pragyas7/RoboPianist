@@ -21,9 +21,8 @@ import argparse
 import os
 import sys
 import time
-from typing import List, Optional, Tuple
+from typing import List, Tuple
 
-import music21 as m21
 import numpy as np
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
@@ -125,7 +124,7 @@ def train_es(
             policy.set_params(theta - sigma * eps)
             r_minus[k], _ = evaluate_policy(env, policy, seed=ep_seed)
 
-        # Centered rank-normalized antithetic gradient estimate (OpenAI-ES)
+        # Antithetic ES gradient estimate, reward differences scaled by their std (as in ARS)
         diffs = r_plus - r_minus
         std = float(np.std(diffs))
         if std > 1e-6:
@@ -146,6 +145,8 @@ def train_es(
         theta = theta + lr * m_hat / (np.sqrt(v_hat) + eps_adam)
 
         policy.set_params(theta)
+        # Note: the best iterate is chosen on, and reported for, this same deterministic episode,
+        # so "best" is a training-set number and is never below the baseline by construction.
         val_r, val_info = evaluate_policy(eval_env, policy, seed=0)
         if val_r >= best_reward:
             best_reward = val_r

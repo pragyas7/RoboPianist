@@ -650,7 +650,7 @@ def build_v3_dataset_from_v2(v2_path: str, out_path: str, max_sec: float = 75.0,
         piece_names=data["piece_names"],
         score_paths=data["score_paths"],
         sample_hz=data["sample_hz"],
-        full_length=data["full_length"],
+        full_length=np.asarray(rec_full),
     )
     print(
         f"[v3 dataset] {len(obs3)} frames -> {out_path} in {time.perf_counter() - t0:.1f}s | "
@@ -1407,6 +1407,27 @@ def _resolve_entry_for_pid(data, pid: int) -> Optional[LadderEntry]:
     return None
 
 
+def _checkpoint_unseen_entries(
+    meta: dict, dataset_path: Optional[str], obs_dim: Optional[int] = None
+) -> Optional[List[LadderEntry]]:
+    """The zero-shot test pieces a checkpoint was trained without, from its own metadata.
+
+    Uses `test_score_paths` when saved. Older checkpoints only store `test_pids`, which are
+    mapped through `dataset_path` if that dataset's observation width matches the checkpoint
+    (piece ids differ between datasets). Returns None when the pieces cannot be determined.
+    """
+    by_path = {e.score_path: e for e in (CONSERVATORY_SUITE + LEGACY_SUITE)}
+    paths = list(meta.get("test_score_paths") or [])
+    if not paths and meta.get("test_pids") and dataset_path and os.path.exists(dataset_path):
+        data = np.load(dataset_path, mmap_mode="r")
+        width_ok = obs_dim is None or ("obs" in data.files and int(data["obs"].shape[1]) == int(obs_dim))
+        if width_ok and "score_paths" in data.files:
+            paths = [str(data["score_paths"][p]) for p in meta["test_pids"] if 0 <= p < len(data["score_paths"])]
+    if not paths:
+        return None
+    return [by_path.get(sp) or LadderEntry("Extra", os.path.basename(sp), sp, "both", (0.0, 22.0)) for sp in paths]
+
+
 def _select_holdout_pids(data, unique_pids: Sequence[int], holdout_arg: Optional[str]) -> List[int]:
     if holdout_arg:
         return [int(x) for x in holdout_arg.split(",") if x.strip()]
@@ -1558,13 +1579,18 @@ def main() -> None:
             raise SystemExit(f"--fingering-free requires a v3 checkpoint, got obs_version={obs_ver} ({ckpt})")
         drop_p = bool(meta.get("drop_proprio", obs_ver == "v1" and pol.obs_dim < 160))
         s_hz = float(meta.get("sample_hz", 40.0))
-        eval_entries = [
-            ("In-Dist", CONSERVATORY_SUITE[1]),
-            ("In-Dist", CONSERVATORY_SUITE[0]),
-            ("Unseen Zero-Shot", CONSERVATORY_SUITE[4]),
-            ("Unseen Zero-Shot", CONSERVATORY_SUITE[5]),
-            ("Unseen Zero-Shot", LEGACY_SUITE[6]),
-        ]
+        default_unseen = [CONSERVATORY_SUITE[4], CONSERVATORY_SUITE[5], LEGACY_SUITE[6]]
+        unseen_entries = _checkpoint_unseen_entries(meta, args.dataset, obs_dim=pol.obs_dim)
+        if unseen_entries is None:
+            print(
+                f"WARNING: {ckpt} does not record its held-out pieces; the 'Unseen' rows below are the "
+                "default test pieces, which this checkpoint may have trained on."
+            )
+            unseen_entries = default_unseen
+        else:
+            print(f"Held-out (unseen) pieces recorded by {ckpt}: {[e.title for e in unseen_entries]}")
+        eval_entries = [("In-Dist", CONSERVATORY_SUITE[1]), ("In-Dist", CONSERVATORY_SUITE[0])]
+        eval_entries += [("Unseen Zero-Shot", e) for e in unseen_entries]
         tag = ("62-DOF Dual-Arm " if args.dual_arm else "Gantry ") + ("Hinged" if args.hinged else "Prismatic")
         print(f"\n=== Flow Transformer Eval-Only ({ckpt} | {tag} | obs={obs_ver}) ===")
         print("| Split | Piece | 20Hz F1 | ±50ms Onset F1 | Hits/Planned | Strays | Palm Collisions |")
@@ -1635,9 +1661,15 @@ def main() -> None:
     val_pids = _select_val_pids(data, unique_pids, held_out_pids, args.val_holdout, args.val_count, args.val_seed)
     leaky_val = bool(held_out_pids) and set(val_pids) == set(held_out_pids)
     train_pids = [p for p in unique_pids if p not in held_out_pids and p not in val_pids]
-    train_mask = np.isin(pid, train_pids) if train_pids else np.ones(len(pid), dtype=bool)
+    if not train_pids:
+        raise SystemExit(
+            "No training pieces left after removing test (--holdout) and validation (--val-holdout) pieces."
+        )
+    unknown = sorted(set(held_out_pids) - set(unique_pids))
+    if unknown:
+        raise SystemExit(f"--holdout piece ids {unknown} are not in {args.dataset} (ids: {unique_pids}).")
+    train_mask = np.isin(pid, train_pids)
     val_mask = np.isin(pid, val_pids) if val_pids else np.zeros(len(pid), dtype=bool)
-    test_mask = np.isin(pid, held_out_pids) if held_out_pids else np.zeros(len(pid), dtype=bool)
     _pname = (lambda p: str(data["piece_names"][p])) if "piece_names" in data else (lambda p: str(p))
     print(f"[Split] TEST (zero-shot, never used for training/selection): {[(p, _pname(p)) for p in held_out_pids]}")
     print(
@@ -1725,6 +1757,11 @@ def main() -> None:
             "test_pids": [int(p) for p in held_out_pids],
             "val_pids": [int(p) for p in val_pids],
             "val_protocol": "test-leaky" if leaky_val else f"{args.val_holdout}:seed={args.val_seed}",
+            # Dataset-independent record of the zero-shot pieces, checked by --eval-only
+            "test_score_paths": [
+                str(data["score_paths"][p]) for p in held_out_pids
+                if "score_paths" in data and 0 <= p < len(data["score_paths"])
+            ],
         }
         pol.save(args.out, meta=pol_meta)
 

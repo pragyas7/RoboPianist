@@ -24,6 +24,8 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from src.checkpoint import safe_torch_load
+
 from src.rl.flow_policy import HAS_TORCH, _no_grad, resolve_torch_device
 
 if HAS_TORCH:
@@ -829,12 +831,27 @@ class TDMPC2WorldModel:
             for s in range(0, len(perm_np), batch_size):
                 idx0_np = perm_np[s : s + batch_size]
                 bs = len(idx0_np)
-                # Sample K context transitions from multi-probe regime pool (70%) or single episode (30%)
+                # Sample K context transitions from multi-probe regime pool (70%) or single episode (30%).
+                # Causal, like test time (context comes from earlier rollouts): other episodes of the
+                # same physics group, plus only steps *before* i0 of the current episode, so the
+                # context never contains the transitions being predicted.
                 ctx_idx_np = np.empty((bs, k_ctx), dtype=np.int64)
                 for bi, i0 in enumerate(idx0_np):
-                    g_pool = cg_to_indices[int(cg_ids[i0])]
-                    e_pool = ep_to_indices[int(ep_ids[i0])]
+                    ep0 = int(ep_ids[i0])
+                    g_pool = np.asarray(cg_to_indices[int(cg_ids[i0])])
+                    e_pool = np.asarray(ep_to_indices[ep0])
+                    g_pool = g_pool[(ep_ids[g_pool] != ep0) | (g_pool < i0)]
+                    e_pool = e_pool[e_pool < i0]
                     pool = g_pool if (len(g_pool) > len(e_pool) and rng_np.random() < 0.70) else e_pool
+                    if len(pool) == 0:
+                        pool = g_pool
+                    if len(pool) == 0:
+                        # First step of a single-episode group: no past exists; use the episode's
+                        # transitions outside the predicted window.
+                        full = np.asarray(ep_to_indices[ep0])
+                        pool = full[(full < i0) | (full >= i0 + h_steps)]
+                        if len(pool) == 0:
+                            pool = full
                     ctx_idx_np[bi] = rng_np.choice(pool, size=k_ctx, replace=(len(pool) < k_ctx))
 
                 idx0 = torch.from_numpy(idx0_np).to(self.device)
@@ -985,7 +1002,7 @@ class TDMPC2WorldModel:
     def load(cls, path: str, device: Optional[str] = None) -> "TDMPC2WorldModel":
         if not HAS_TORCH:
             raise RuntimeError("PyTorch is required to load TDMPC2WorldModel checkpoints.")
-        payload = torch.load(path, map_location="cpu", weights_only=False)
+        payload = safe_torch_load(path)
         wm = cls(
             obs_dim=int(payload["obs_dim"]),
             act_dim=int(payload["act_dim"]),

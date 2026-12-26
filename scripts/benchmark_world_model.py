@@ -652,8 +652,10 @@ def main() -> None:
 
     # 2. Model-Free Residual RL (ES, same rollout budget)
     t_mf = time.perf_counter()
-    mf_pol = ResidualMLPPolicy(obs_dim=env.OBS_DIM, act_dim=env.ACT_DIM, hidden_dim=48, seed=1)
-    rng = np.random.default_rng(1)
+    # Seeds follow --seed like every other random source. The baseline keeps the best of its
+    # rollouts on this same environment, which can only favour it over TD-MPC2.
+    mf_pol = ResidualMLPPolicy(obs_dim=env.OBS_DIM, act_dim=env.ACT_DIM, hidden_dim=48, seed=1 + args.seed)
+    rng = np.random.default_rng(1 + args.seed)
     theta = mf_pol.get_params()
     best_mf_r = r_base["reward"]
     best_mf_theta = theta.copy()
