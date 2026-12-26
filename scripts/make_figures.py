@@ -211,25 +211,49 @@ def fig_zero_shot() -> None:
     _save(fig, "zero_shot")
 
 
+def adaptation_conditions(runs: List[dict]) -> List[Tuple[dict, List[dict]]]:
+    """(condition, per-seed entries) matched by name, so runs with different suites can be mixed."""
+    ref = max(runs, key=lambda r: len(r.get("unseen_suite", [])))
+    out = []
+    for u in ref.get("unseen_suite", []):
+        per_seed = [v for r in runs for v in r.get("unseen_suite", []) if v["regime"] == u["regime"]]
+        out.append((u, per_seed))
+    return out
+
+
+def _condition_label(u: dict) -> str:
+    """Short, distinct label for an adaptation condition from its true physics parameters."""
+    k = u.get("true_params", {})
+    piece = "Twinkle" if "Twinkle" in u["regime"] else ("Bach" if "Bach" in u["regime"] else "Revolutionary")
+    parts = []
+    if abs(k.get("key_stiff_scale", 1.0) - 1.0) > 1e-6:
+        parts.append(f"stiff ×{k['key_stiff_scale']:g}")
+    if abs(k.get("act_gain_scale", 1.0) - 1.0) > 1e-6:
+        parts.append(f"gain ×{k['act_gain_scale']:g}")
+    if abs(k.get("key_damp_scale", 1.0) - 1.0) > 1e-6:
+        parts.append(f"damp ×{k['key_damp_scale']:g}")
+    rh, lh = 1000 * k.get("rh_drift_m", 0.0), 1000 * k.get("lh_drift_m", 0.0)
+    parts.append(f"drift {rh:+g} mm" if abs(rh - lh) < 1e-6 else f"drift {rh:+g}/{lh:+g} mm")
+    tag = "" if u.get("in_pretraining_range", True) else " (out of range)"
+    return f"{piece}: {', '.join(parts)}{tag}"
+
+
 def fig_adaptation() -> None:
     runs = [json.load(open(p)) for p in sorted(glob.glob(os.path.join(REPO_ROOT, "outputs", "tactile_tdmpc2_bench_seed*.json")))]
     if not runs:
         print("skip: no TD-MPC2 results")
         return
-    labels: List[str] = ["Primary (in range)"]
+    labels: List[str] = ["Revolutionary: stiff ×1.65, gain ×0.55, drift +7 mm (primary)"]
     base: List[float] = [runs[0]["primary"]["base"]["hits"] / runs[0]["primary"]["base"]["planned"]]
     adapted: List[List[float]] = [[r["primary"]["tdmpc2"]["hits"] / r["primary"]["tdmpc2"]["planned"] for r in runs]]
     es: List[List[float]] = [[r["primary"]["model_free_rl"]["hits"] / r["primary"]["model_free_rl"]["planned"] for r in runs]]
-    for i, u in enumerate(runs[0].get("unseen_suite", [])):
-        tag = "in range" if u.get("in_pretraining_range", True) else "out of range"
-        name = u["regime"].split("(")[-1].rstrip(")") if "(" in u["regime"] else u["regime"]
-        piece = "Twinkle" if "Twinkle" in u["regime"] else ("Bach" if "Bach" in u["regime"] else "Revolutionary")
-        labels.append(f"{piece}, {tag}" if piece != "Revolutionary" else f"{name[:24]}, {tag}")
+    for u, per_seed in adaptation_conditions(runs):
+        labels.append(_condition_label(u))
         base.append(u["base"]["hits"] / u["base"]["planned"])
-        adapted.append([r["unseen_suite"][i]["adapted"]["hits"] / r["unseen_suite"][i]["adapted"]["planned"] for r in runs])
+        adapted.append([v["adapted"]["hits"] / v["adapted"]["planned"] for v in per_seed])
         es.append([])
     y = np.arange(len(labels))[::-1]
-    fig, ax = plt.subplots(figsize=(3.4, 0.32 * len(labels) + 0.8))
+    fig, ax = plt.subplots(figsize=(4.2, 0.3 * len(labels) + 0.9))
     for yi, b, a, e in zip(y, base, adapted, es):
         ax.plot([b, np.mean(a)], [yi, yi], color=GRID, lw=2, zorder=1)
         ax.scatter([b], [yi], s=22, color=GRAY, zorder=2)
@@ -340,11 +364,12 @@ def write_numbers(path: str) -> None:
         put("wmMin", str(min(p["tdmpc2"]["hits"] for p in pr)))
         put("wmMax", str(max(p["tdmpc2"]["hits"] for p in pr)))
         names = "ABCDEFGH"
-        for i, u in enumerate(runs[0].get("unseen_suite", [])):
-            a = [r["unseen_suite"][i]["adapted"]["hits"] for r in runs]
+        for i, (u, per_seed) in enumerate(adaptation_conditions(runs)):
+            a = [v["adapted"]["hits"] for v in per_seed]
             put(f"wmCond{names[i]}Base", str(u["base"]["hits"]))
             put(f"wmCond{names[i]}Mean", f"{np.mean(a):.1f}")
             put(f"wmCond{names[i]}Planned", str(u["base"]["planned"]))
+            put(f"wmCond{names[i]}Seeds", str(len(a)))
     dy = _load("outputs/dynamics_bench.json")
     if dy:
         put("dynStair", f"{dy['staircase']['phys_pearson_r']:.3f}")

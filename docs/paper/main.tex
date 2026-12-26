@@ -44,10 +44,10 @@ the 62-DOF robot it hits \daPct\% of notes, and \kukaPct\% with every arm joint 
 iiwa's 3.1\,rad/s. Ablations attribute safety almost entirely to the barrier: without it and the
 crossing hover the palms collide during \ablNoSafetyContacts{} simulation steps. We then ask what
 learning adds on top. A mirror-equivariant flow-matching policy imitating the controller plays
-\heldN{} held-out works at a mean frame F1 of \heldFlow{} (95\% CI \heldFlowLo--\heldFlowHi; the
-controller scores \heldCtrl), and a tactile TD-MPC2 world model adapts to severely perturbed physics
+\heldN{} held-out works at a mean frame F1 of \heldFlow{} over \heldSeeds{} training seeds (95\% CI
+\heldFlowLo--\heldFlowHi; the controller scores \heldCtrl), and a tactile TD-MPC2 world model adapts to severely perturbed physics
 in six rollouts, recovering \wmMean/\wmPlanned{} notes where the controller hits \wmBase{} and
-model-free search \wmES. All results are regenerated from code by one command.
+model-free search \wmES, and still recovers most notes under physics outside its pretraining ranges. All results are regenerated from code by one command.
 \end{abstract}
 
 
@@ -200,9 +200,11 @@ bootstrap 95\% CI).}
 chord sharing is the largest accuracy component (Fig.~\ref{fig:ablations}; frame F1 \ablFullFrame{}
 $\to$ \ablNoSharingFrame). The predictive trigger acts where intended: on the Revolutionary \'Etude
 onset F1 falls from \predRevOn{} to \predRevOff{} without it. Chord rolling is a trade-off: without it
-\ablNoRollingOmitted{} unreachable notes are dropped, and planner-relative metrics rise
-(\ablNoRollingFrame{} frame F1) because rolled notes are deliberately late; against the written score
-the comparison is \ablFullRawFrame{} with rolling versus \ablNoRollingRawFrame{} without.
+\ablNoRollingOmitted{} unreachable notes are dropped, yet frame F1 rises, to \ablNoRollingFrame{}
+against the planner's notes and from \ablFullRawFrame{} to \ablNoRollingRawFrame{} even against the
+written score. Rolling faster (35 or 45\,ms between notes instead of 65\,ms) leaves this unchanged, so
+the cost comes from splitting a chord into sequential events, which reshapes the hand's path, rather
+than from the delay itself; keeping every note currently costs about 0.02 frame F1.
 
 \begin{figure}[t]
 \centering
@@ -214,25 +216,33 @@ the comparison is \ablFullRawFrame{} with rolling versus \ablNoRollingRawFrame{}
 
 \paragraph{Zero-shot policy.} Three test pieces are too few to estimate generalization, so we
 evaluate on \heldN{} further music21 works absent from training, comparing works rather than files (a
-movement stored in two formats, or a corpus copy of a built-in score, is excluded). The policy reaches a
-mean frame F1 of \heldFlow{} (95\% CI \heldFlowLo--\heldFlowHi) against \heldCtrl{} for the controller
+movement stored in two formats, or a corpus copy of a built-in score, is excluded). Averaged over
+\heldSeeds{} training seeds, the policy reaches a mean frame F1 of \heldFlow{} (95\% CI
+\heldFlowLo--\heldFlowHi{} over works; seed means \heldSeedMin--\heldSeedMax) against \heldCtrl{} for the controller
 (Fig.~\ref{fig:zeroshot}), but finds only \heldFlowHitPct\% of notes (controller \heldCtrlHitPct\%), with
 onset F1 \heldFlowOnset{} against \heldCtrlOnset{} and many wrong keys. The policy trails the
 controller on almost every work, and the gap grows with difficulty.
 
-\begin{figure}[t]
+\begin{figure*}[t]
 \centering
-\includegraphics[width=\linewidth]{figures/adaptation.pdf}
+\includegraphics[width=0.78\textwidth]{figures/adaptation.pdf}
 \caption{Adaptation under perturbed physics: fraction of notes hit by the nominal controller (gray),
 model-free ES with the same budget (orange) and TD-MPC2 after six rollouts (blue; small dots are
 \wmSeeds{} seeds). ``Out of range'' conditions lie outside the pretraining randomization.}
 \label{fig:adapt}
-\end{figure}
+\end{figure*}
 
 \paragraph{Adaptation.} With keys 65\% stiffer, actuators 45\% weaker and a 7\,mm drift, the
 controller hits \wmBase/\wmPlanned{} notes of a Chopin passage; TD-MPC2 recovers \wmMean{} (range
-\wmMin--\wmMax{} over \wmSeeds{} seeds) and model-free ES \wmES{} (Fig.~\ref{fig:adapt}). The figure
-separates conditions inside the pretraining ranges from those outside them.
+\wmMin--\wmMax{} over \wmSeeds{} seeds) and model-free ES with the same six rollouts \wmES{}
+(Fig.~\ref{fig:adapt}). The stronger test is physics \emph{outside} the pretraining randomization. With
+stiffness $\times2.2$ and gain $\times0.38$ the controller hits \wmCondDBase/\wmCondDPlanned{} and the
+adapted model \wmCondDMean; with a $-9.5$\,mm drift and damping $\times2.8$, \wmCondEBase{} versus
+\wmCondEMean; and on the unseen Twinkle with a $+9.5$\,mm drift, \wmCondFBase{} versus
+\wmCondFMean/\wmCondFPlanned, all without wrong keys. Inside the ranges, the unseen Bach Minuet is the
+least reliable condition (\wmCondBMean/\wmCondBPlanned{} on average), with the widest spread across
+seeds. Model training runs on a GPU whose kernels are not bit-exact, so repeated runs of one seed can
+differ by a note.
 
 \paragraph{Dynamics and fingering.} Measured strike velocity tracks a ppp--fff staircase closely
 (Pearson $r=\dynStair$) but repertoire only moderately (mean $r=\dynRep$): fast passages vary from
