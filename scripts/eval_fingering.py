@@ -30,7 +30,6 @@ sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from src.eval.metrics import (
     PUBLISHED_PIG_BASELINES,
-    compute_all_metrics,
     compute_pig_multi_annotator_metrics,
 )
 from src.fingering.constraints import BiomechanicalHand
@@ -293,6 +292,7 @@ def load_musicxml_fingerings(
         _infer_staff,
         _is_attack,
         _offset_to_seconds,
+        _part_prefix,
     )
 
     with warnings.catch_warnings():
@@ -313,9 +313,20 @@ def load_musicxml_fingerings(
 
     parts = list(score.parts) if score.parts else [score]
     num_parts = len(parts)
+    prefix_counts: Dict[str, int] = defaultdict(int)
+    for part in parts:
+        prefix_counts[_part_prefix(part)] += 1
     for p_idx, part in enumerate(parts):
-        part_staff = _infer_part_staff(part, p_idx, num_parts) if isinstance(part, m21.stream.Part) else None
+        part_staff = (
+            _infer_part_staff(part, p_idx, num_parts, staves_in_part=prefix_counts[_part_prefix(part)])
+            if isinstance(part, m21.stream.Part)
+            else None
+        )
         for el in part.recurse().notes:
+            # Grace notes are ornaments with no rhythmic onset of their own; bucketing them at the
+            # main note's offset would turn them into a fake chord.
+            if float(el.duration.quarterLength) <= 0.0 or getattr(el.duration, "isGrace", False):
+                continue
             try:
                 off = float(el.getOffsetInHierarchy(part))
             except Exception:
@@ -336,11 +347,19 @@ def load_musicxml_fingerings(
                         n_annotated += 1
                     buckets[(staff, onset_sec)][midi] = fg_val
             elif isinstance(el, m21.chord.Chord):
-                chord_notes = [cn for cn in el.notes if _is_attack(cn)]
+                all_notes = list(el.notes)
+                chord_notes = [cn for cn in all_notes if _is_attack(cn)]
                 if not chord_notes:
                     continue
-                # Prefer per-note fingerings attached directly to each chord note; fall back to chord-level list
-                chord_fgs = _extract_fgs(el)
+                # Prefer per-note fingerings attached directly to each chord note. A chord-level list
+                # is only unambiguous when it has one finger per notated note (tied-over notes
+                # included): music21 does not record which note a partial list belongs to, so those
+                # notes stay unannotated.
+                all_fgs = _extract_fgs(el)
+                if len(all_fgs) == len(all_notes):
+                    chord_fgs = [fg for cn, fg in zip(all_notes, all_fgs) if _is_attack(cn)]
+                else:
+                    chord_fgs = []
                 per_note_fgs = [_extract_fgs(cn) for cn in chord_notes]
                 has_per_note = any(per_note_fgs)
                 for idx_m, cn in enumerate(chord_notes):

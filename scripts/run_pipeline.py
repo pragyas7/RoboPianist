@@ -41,7 +41,7 @@ def run(infile, outfile, roll_chords=False, neural_model=None, neural_weight=0.8
     rh_solver = DPSolver(hand="right", neural_scorer=scorer, neural_weight=neural_weight)
     lh_solver = DPSolver(hand="left", neural_scorer=scorer, neural_weight=neural_weight)
 
-    print(f"--- 2. Solving Fingerings ---")
+    print("--- 2. Solving Fingerings ---")
     print(f"Right Hand: {len(rh_events)} events")
     rh_fingerings = rh_solver.solve(rh_events)
     
@@ -60,11 +60,11 @@ def run(infile, outfile, roll_chords=False, neural_model=None, neural_weight=0.8
         annotated_events.append(e_copy)
     annotated_events.sort(key=lambda e: (float(e.get("onset_sec", 0.0)), int(e.get("staff", 1))))
 
-    print(f"--- 3. Generating Kinematics ---")
+    print("--- 3. Generating Kinematics ---")
     kinematics = HandKinematics()
     events_with_kin = kinematics.generate_trajectory(annotated_events)
 
-    print(f"--- 4. Layer C: Contact Planning ---")
+    print("--- 4. Layer C: Contact Planning ---")
     layer_c = LayerCPlanner()
     final_events = layer_c.annotate_events(events_with_kin)
 
@@ -77,10 +77,12 @@ def run(infile, outfile, roll_chords=False, neural_model=None, neural_weight=0.8
     if pedal_intervals:
         payload["pedal_intervals"] = [[float(a), float(b)] for a, b in pedal_intervals]
 
+    out_dir = os.path.dirname(os.path.abspath(outfile))
+    os.makedirs(out_dir, exist_ok=True)
     with open(outfile, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2)
     
-    print(f"--- 5. Success ---")
+    print("--- 5. Success ---")
     print(f"Saved annotated data to: {outfile}")
     if final_events:
         sample = final_events[len(final_events) // 2]

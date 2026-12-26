@@ -11,6 +11,8 @@ import bisect
 
 import music21 as m21
 
+from src.paths import resolve_repo_path
+
 @dataclass
 class NoteInfo:
     pitch_midi: int
@@ -39,10 +41,11 @@ class Event:
     notes: List[Dict[str, Any]]
     arpeggiate: bool = False
 
-def _build_velocity_map(part: m21.stream.Part) -> List[Tuple[float, int]]:
-    '''
-    scans Part for dyanmic objects (p, f, ff) returns sorted list of (offset, midi_velocity)
-    '''
+def _build_velocity_map(part: m21.stream.Part, default_start: bool = True) -> List[Tuple[float, int]]:
+    """Scan a part for dynamic marks (p, f, ff, ...): sorted list of (offset_ql, midi_velocity).
+
+    With `default_start`, an `mp` (64) entry is prepended when nothing is marked at offset 0.
+    """
     dynamic_map = {'ppp': 16, 'pp': 33, 'p': 49, 'mp': 64, 'mf': 80, 'f': 97, 'ff': 112, 'fff': 126}
     dynamics_list = []
     
@@ -52,11 +55,11 @@ def _build_velocity_map(part: m21.stream.Part) -> List[Tuple[float, int]]:
             try:
                 offset = float(el.getOffsetInHierarchy(part))
                 dynamics_list.append((offset, int(vel)))
-            except:
+            except Exception:
                 continue
 
     dynamics_list.sort(key=lambda x: x[0])
-    if not dynamics_list or dynamics_list[0][0] > 0.0:
+    if default_start and (not dynamics_list or dynamics_list[0][0] > 0.0):
         dynamics_list.insert(0, (0.0, 64))
     return dynamics_list
 
@@ -299,6 +302,7 @@ def extract_pedal_marks(
     """Extract explicit sustain-pedal (down_sec, up_sec) intervals from MusicXML or MIDI CC64."""
     tempo_segments = _build_tempo_map(score)
     if musicxml_path:
+        musicxml_path = resolve_repo_path(musicxml_path)
         low = musicxml_path.lower()
         if low.endswith((".mid", ".midi")):
             midi_ped = _extract_raw_midi_pedals(musicxml_path)
@@ -427,8 +431,21 @@ def _offset_to_seconds(offset_ql: float, tempo_segments: List[Tuple[float, float
     return seg_sec + (offset_ql - seg_ql) * (60.0 / seg_bpm)
 
 
-def _infer_part_staff(part: m21.stream.Part, p_idx: int, num_parts: int) -> Optional[int]:
-    """Infer piano hand staff (1 = RH, 2 = LH, 0 = shared middle staff in 3-staff scores)."""
+def _part_prefix(part: m21.stream.Part) -> str:
+    """Instrument prefix of a music21 part-staff id (`P1-Staff2` -> `P1`); the id itself otherwise."""
+    pid = str(getattr(part, "id", "") or "")
+    return pid.split("-Staff")[0] if "-Staff" in pid else pid
+
+
+def _infer_part_staff(
+    part: m21.stream.Part, p_idx: int, num_parts: int, staves_in_part: Optional[int] = None
+) -> Optional[int]:
+    """Infer piano hand staff (1 = RH, 2 = LH, 0 = shared middle staff in 3-staff scores).
+
+    `staves_in_part` is the number of part-staffs sharing this part's instrument prefix. A
+    `Staff2` is only the shared middle staff when its own instrument has a `Staff3`; counting
+    all parts would misread a 2-staff piano's LH whenever the score has any other part.
+    """
     pid = str(getattr(part, "id", "") or "")
     if "Staff1" in pid:
         return 1
@@ -437,7 +454,8 @@ def _infer_part_staff(part: m21.stream.Part, p_idx: int, num_parts: int) -> Opti
     if "Staff2" in pid:
         # In 3-staff piano notation (Pletnev, Liszt, Rachmaninoff), Staff2 is
         # dynamically shared between RH and LH; in 2-staff scores it is LH.
-        return 0 if num_parts >= 3 else 2
+        n_staves = staves_in_part if staves_in_part is not None else num_parts
+        return 0 if n_staves >= 3 else 2
     if num_parts == 2:
         return 1 if p_idx == 0 else 2
     if num_parts >= 3:
@@ -577,10 +595,27 @@ def extract_note_table(score: m21.stream.Score) -> List[NoteInfo]:
     num_parts = len(parts)
     active_ties: Dict[Tuple[int, int, int], NoteInfo] = {}
 
+    # Group part-staffs by instrument: staff counts decide 2- vs 3-staff notation, and dynamics
+    # and hairpins (usually written on one staff only) apply to every staff of the instrument.
+    prefix_parts: Dict[str, List[m21.stream.Part]] = defaultdict(list)
+    for part in parts:
+        prefix_parts[_part_prefix(part)].append(part)
+    prefix_vel: Dict[str, List[Tuple[float, int]]] = {}
+    prefix_wedges: Dict[str, List[Tuple[float, float, int]]] = {}
+    for prefix, group in prefix_parts.items():
+        explicit = sorted(
+            (d for g in group for d in _build_velocity_map(g, default_start=False)), key=lambda x: x[0]
+        )
+        if not explicit or explicit[0][0] > 0.0:
+            explicit.insert(0, (0.0, 64))
+        prefix_vel[prefix] = explicit
+        prefix_wedges[prefix] = sorted({w for g in group for w in _build_wedge_map(g)})
+
     for p_idx, part in enumerate(parts):
-        part_staff = _infer_part_staff(part, p_idx, num_parts)
-        vel_map = _build_velocity_map(part)
-        wedges = _build_wedge_map(part)
+        prefix = _part_prefix(part)
+        part_staff = _infer_part_staff(part, p_idx, num_parts, staves_in_part=len(prefix_parts[prefix]))
+        vel_map = prefix_vel[prefix]
+        wedges = prefix_wedges[prefix]
         ks_map = _build_key_sig_map(part)
         flat_part = part.flatten()
         # Count consecutive grace notes per symbolic offset so runs stagger sequentially
@@ -810,13 +845,69 @@ def notes_to_events(note_infos: List[NoteInfo], onset_eps: float = 1e-6) -> List
     return events
     
 def parse_score(path: str) -> m21.stream.Score:
-    """Parse MusicXML (`.mxl`, `.musicxml`, `.xml`) or Standard MIDI (`.mid`, `.midi`)."""
-    parsed = m21.converter.parse(path)
+    """Parse MusicXML (`.mxl`, `.musicxml`, `.xml`) or Standard MIDI (`.mid`, `.midi`).
+
+    MIDI is read unquantized (music21's default post-quantization snaps performed onsets to a
+    rhythmic grid, shifting notes by up to ~0.3 s while pedal times come from raw ticks), and the
+    notes of each performed chord are then gathered onto one onset
+    (`_cluster_performed_chord_onsets`).
+    """
+    path = resolve_repo_path(path)
+    is_midi = path.lower().endswith((".mid", ".midi"))
+    if is_midi:
+        # forceSource: music21's parse cache does not key on `quantizePost`, so a cached parse can
+        # silently return differently timed notes (observed: a stale cache at half tempo).
+        parsed = m21.converter.parse(path, quantizePost=False, forceSource=True)
+    else:
+        parsed = m21.converter.parse(path)
     if isinstance(parsed, m21.stream.Score):
-        return parsed
-    sc = m21.stream.Score()
-    sc.insert(0.0, parsed)
+        sc = parsed
+    else:
+        sc = m21.stream.Score()
+        sc.insert(0.0, parsed)
+    if is_midi:
+        _cluster_performed_chord_onsets(sc)
     return sc
+
+
+MIDI_CHORD_WINDOW_SEC = 0.035
+
+
+def _cluster_performed_chord_onsets(score: m21.stream.Score, window_sec: float = MIDI_CHORD_WINDOW_SEC) -> int:
+    """Snap near-simultaneous attacks of performed MIDI onto one chord onset.
+
+    Human pianists spread the notes of a chord over ~5-30 ms. Unquantized, each spread note would
+    become its own event, which the planner must play as a sequence of separate clusters. Within
+    each part, notes starting within `window_sec` of a cluster's first attack are moved to that
+    attack (their release time is kept). Returns the number of notes moved.
+    """
+    tempo = _build_tempo_map(score)
+    moved = 0
+    for part in score.parts:
+        elems = []
+        for el in part.recurse().notes:
+            try:
+                off = float(el.getOffsetInHierarchy(part))
+            except Exception:
+                continue
+            elems.append((_offset_to_seconds(off, tempo), off, el))
+        elems.sort(key=lambda x: (x[0], x[1]))
+        start_sec, start_off = None, None
+        for sec, off, el in elems:
+            if start_sec is None or sec - start_sec > window_sec:
+                start_sec, start_off = sec, off
+                continue
+            delta = off - start_off
+            site = el.activeSite
+            if delta <= 0.0 or site is None:
+                continue
+            local = float(el.offset) - delta
+            if local < 0.0:
+                continue  # cluster start lies in an earlier measure; leave this note alone
+            site.setElementOffset(el, local)
+            el.duration.quarterLength = float(el.duration.quarterLength) + delta
+            moved += 1
+    return moved
 
 
 def musicxml_to_events_json(musicxml_path: str, out_json_path: str) -> None:

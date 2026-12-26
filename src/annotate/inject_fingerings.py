@@ -216,13 +216,13 @@ def _detect_input_type(path: str) -> str:
     Return 'musicxml' or 'json' based on file extension.
     """
     ext = os.path.splitext(path)[1].lower()
-    if ext in [".mxl", ".musicxml", ".xml"]:
-        return "musicxml"
+    if ext in [".mxl", ".musicxml", ".xml", ".mid", ".midi"]:
+        return "musicxml"  # parse_score handles MusicXML and Standard MIDI alike
     elif ext in [".json"]:
         return "json"
     else:
         raise ValueError(
-            f"Unsupported input extension '{ext}'. Expected .mxl/.musicxml/.xml or .json"
+            f"Unsupported input extension '{ext}'. Expected .mxl/.musicxml/.xml, .mid/.midi or .json"
         )
 
 

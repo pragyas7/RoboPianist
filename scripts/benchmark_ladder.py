@@ -30,6 +30,7 @@ import numpy as np
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from scripts.confirm_play import _match, _planned_notes
+from src.paths import resolve_repo_path
 from src.control.player import HandPlayer
 from src.eval.metrics import compute_robopianist_f1
 from src.fingering.dp_solver import DPSolver, expand_rolled_chords, redistribute_two_staff_chords
@@ -262,7 +263,7 @@ def main() -> None:
     results = []
     totals = [0, 0, 0, 0]
     for entry in selected:
-        if not os.path.exists(entry.score_path):
+        if not os.path.exists(resolve_repo_path(entry.score_path)):
             print(f"| {entry.tier} | {entry.title} | MISSING | - | - | - | - | - | - | - |")
             continue
         r = run_entry(
