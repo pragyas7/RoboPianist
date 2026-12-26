@@ -217,8 +217,11 @@ def tdmpc2() -> None:
         print("| --- | ---: | ---: | ---: | ---: | ---: |")
         for i, u in enumerate(runs[0]["unseen_suite"]):
             pl = u["base"]["planned"]
+            rng = "" if "in_pretraining_range" not in u else (
+                " *(inside pretraining ranges)*" if u["in_pretraining_range"] else " **(outside pretraining ranges)**"
+            )
             print(
-                f"| {u['regime']} | {agg(lambda r: r['unseen_suite'][i]['base']['hits'])} / {pl} | "
+                f"| {u['regime']}{rng} | {agg(lambda r: r['unseen_suite'][i]['base']['hits'])} / {pl} | "
                 f"{agg(lambda r: r['unseen_suite'][i]['adapted']['hits'])} / {pl} | "
                 f"{agg(lambda r: r['unseen_suite'][i]['adapted']['strays'])} | "
                 f"{agg(lambda r: r['unseen_suite'][i]['base']['frame_f1'], 3)} | "
@@ -227,22 +230,60 @@ def tdmpc2() -> None:
     print()
 
 
-def flow_heldout() -> None:
-    d = _load("outputs/flow_heldout_corpus.json")
-    if not d:
+FLOW_EMBODIMENTS = (("Gantry, prismatic keys", ""), ("Gantry, hinged keys", "_hinged"), ("62-DOF dual-arm", "_dual_arm"))
+
+
+def flow_test() -> None:
+    """The checkpoint's own split (2 training + 3 held-out pieces) on three embodiments, seed-averaged."""
+    per_emb = []
+    for label, suffix in FLOW_EMBODIMENTS:
+        runs = [json.load(open(p)) for p in sorted(glob.glob(os.path.join(REPO_ROOT, "outputs", f"flow_v2b_seed*_eval{suffix}.json")))]
+        per_emb.append((label, runs))
+    if not per_emb[0][1]:
+        _load("outputs/flow_v2b_seed0_eval.json")
         return
-    c, fl = d["controller"], d["flow"]
-    print(f"{d['num_pieces']} music21-corpus pieces absent from the training data, {d['window_sec']:.0f} s excerpts, "
-          "mean with bootstrap 95% CI:\n")
-    print("| Player | Notes hit | 20 Hz F1 | ±50 ms onset F1 | Strays |")
-    print("| --- | ---: | ---: | ---: | ---: |")
-    for label, r in (("Classical controller", c), ("Flow policy (zero-shot)", fl)):
-        lo, hi = r["frame_f1_ci95"]
-        olo, ohi = r["onset_f1_ci95"]
-        print(
-            f"| {label} | {r['total_matched']:,}/{r['total_planned']:,} | {r['mean_frame_f1']:.3f} ({lo:.3f}–{hi:.3f}) | "
-            f"{r['mean_onset_f1']:.3f} ({olo:.3f}–{ohi:.3f}) | {r['total_strays']:,} |"
-        )
+    pieces = [(p["split"], p["title"]) for p in per_emb[0][1][0]["pieces"]]
+    head = " | ".join(f"{label} ({len(runs)} seed{'s' if len(runs) != 1 else ''})" if runs else label for label, runs in per_emb)
+    print(f"| Split | Piece | {head} | Dual-arm ±50 ms onset F1 |")
+    print("| --- | --- | " + " | ".join("---:" for _ in per_emb) + " | ---: |")
+
+    def mean_of(runs, title, key):
+        vals = [p[key] for r in runs for p in r["pieces"] if p["title"] == title]
+        return float(np.mean(vals)) if vals else None
+
+    for split, title in pieces:
+        held = "Unseen" in split
+        cells = [_f(mean_of(runs, title, "frame_f1")) for _, runs in per_emb]
+        onset = _f(mean_of(per_emb[2][1], title, "onset_f1"))
+        name = "**Held out**" if held else "Training piece"
+        print(f"| {name} | {title} | " + " | ".join(cells) + f" | {onset} |")
+    means = []
+    for _, runs in per_emb:
+        vals = [r["mean_unseen_frame_f1"] for r in runs if r.get("mean_unseen_frame_f1") is not None]
+        means.append(_f(float(np.mean(vals)) if vals else None))
+    on_vals = [r["mean_unseen_onset_f1"] for r in per_emb[2][1] if r.get("mean_unseen_onset_f1") is not None]
+    print("| **Mean of held-out pieces** | | " + " | ".join(f"**{m}**" for m in means) +
+          f" | {_f(float(np.mean(on_vals)) if on_vals else None)} |")
+    print()
+
+
+def flow_heldout() -> None:
+    from scripts.make_figures import flow_heldout_runs, flow_heldout_summary
+
+    runs = flow_heldout_runs()
+    if not runs:
+        _load("outputs/flow_heldout_corpus_seed0.json")
+        return
+    h = flow_heldout_summary(runs)
+    seeds = f", policy averaged over {h['n_seeds']} training seeds" if h["n_seeds"] > 1 else ""
+    print(f"{h['n_works']} music21-corpus works absent from the training data, 20 s excerpts{seeds}; "
+          "mean with bootstrap 95% CI over works:\n")
+    print("| Player | Notes hit | 20 Hz F1 | ±50 ms onset F1 |")
+    print("| --- | ---: | ---: | ---: |")
+    print(f"| Classical controller | {h['ctrl_hit_pct']:.0f}% | {h['ctrl']:.3f} | {h['ctrl_onset']:.3f} |")
+    spread = f"; seed means {h['seed_min']:.3f}–{h['seed_max']:.3f}" if h["n_seeds"] > 1 else ""
+    print(f"| Flow policy (zero-shot) | {h['hit_pct']:.0f}% | {h['mean']:.3f} ({h['lo']:.3f}–{h['hi']:.3f}{spread}) | "
+          f"{h['onset']:.3f} |")
     print()
 
 
@@ -296,6 +337,7 @@ SECTIONS: Dict[str, Callable[[], None]] = {
     "tdmpc2": tdmpc2,
     "ablations": ablations,
     "flow-heldout": flow_heldout,
+    "flow-test": flow_test,
 }
 
 

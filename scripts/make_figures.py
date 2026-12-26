@@ -385,10 +385,12 @@ def write_numbers(path: str) -> None:
         put("fgCvSym", str(fg[0]["conservatory_5fold_cv"]["symbolic_exact"]))
         put("fgCvNeural", f"{np.mean([r['conservatory_5fold_cv']['neuro_symbolic_exact'] for r in fg]):.1f}")
         put("fgCvNotes", str(fg[0]["conservatory_5fold_cv"]["notes_total"]))
-    for s in range(3):
-        d = _load(f"outputs/flow_v2b_seed{s}_eval.json")
-        if d:
-            put(f"flowTest{'ABC'[s]}", f"{d['mean_unseen_frame_f1']:.3f}")
+    for key, suffix in (("Prismatic", ""), ("Hinged", "_hinged"), ("Dual", "_dual_arm")):
+        vals = [json.load(open(p))["mean_unseen_frame_f1"]
+                for p in sorted(glob.glob(os.path.join(REPO_ROOT, "outputs", f"flow_v2b_seed*_eval{suffix}.json")))]
+        if vals:
+            put(f"flowTest{key}", f"{np.mean(vals):.3f}")
+            put(f"flowTest{key}Seeds", str(len(vals)))
     # Macros the paper uses whose results may not exist yet: a visible placeholder, not a build error
     expected = ["consRawFrame", "consRawOnset", "ablFullRawFrame", "ablNoRollingRawFrame"]
     for name in expected:

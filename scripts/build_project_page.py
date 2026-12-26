@@ -115,7 +115,10 @@ def build(out_path: str) -> str:
     if not (cons and full and dual and kuka):
         raise SystemExit("Missing benchmark JSONs in outputs/: run the benchmarks first (see README).")
     wm = _tdmpc2_mean()
-    heldout = _load("outputs/flow_heldout_corpus.json")
+    from scripts.make_figures import flow_heldout_runs, flow_heldout_summary
+
+    held_runs = flow_heldout_runs()
+    heldout = flow_heldout_summary(held_runs) if held_runs else None
 
     css = CSS
     gallery = "\n".join(
@@ -132,15 +135,17 @@ def build(out_path: str) -> str:
 and the controller hits {wm['base']:.0f} of {wm['planned']} notes in a Chopin passage. A tactile world model
 (TD-MPC2), pretrained on randomized physics, recovers <strong>{wm['tdmpc2']:.1f} of {wm['planned']}</strong>
 after six practice runs, averaged over {wm['seeds']} training seeds, without a single wrong key. Model-free
-search with the same six runs reaches {wm['es']:.1f}.</p>"""
+search with the same six runs reaches {wm['es']:.1f}. Pushed beyond anything it was trained on (even stiffer keys,
+weaker motors, larger drift), it still recovers most of the notes.</p>"""
         if wm
         else ""
     )
     flow_text = (
         f"""<p>A single 5-million-parameter transformer, trained by imitation on 66 minutes of the controller's
-    playing, drives the hands on its own. On {heldout['num_pieces']} works it never trained on it reaches a mean
-    frame F1 of <strong>{heldout['flow']['mean_frame_f1']:.2f}</strong> against {heldout['controller']['mean_frame_f1']:.2f}
-    for the controller, and it transfers without retraining to hinged keys and to the two-arm robot. It is still
+    playing, drives the hands on its own. On {heldout['n_works']} works it never trained on it reaches a mean
+    frame F1 of <strong>{heldout['mean']:.2f}</strong> (averaged over {heldout['n_seeds']} training runs) against
+    {heldout['ctrl']:.2f} for the controller, and it transfers without retraining to hinged keys and to the two-arm
+    robot. It is still
     well short of the controller: it finds about two thirds of the notes and presses many wrong keys.</p>"""
         if heldout
         else ""
@@ -172,6 +177,7 @@ search with the same six runs reaches {wm['es']:.1f}.</p>"""
     under full gravity, with every key physically pressed.</p>
     <p class="actions">
       <button type="button" id="sound" class="button" aria-pressed="false">Play with sound</button>
+      <a class="button quiet" href="paper/main.pdf">Read the paper</a>
       <a class="button quiet" href="{REPO_URL}">Code and results</a>
     </p>
   </div>
@@ -229,8 +235,7 @@ search with the same six runs reaches {wm['es']:.1f}.</p>"""
   <ul>
     <li>Fast repeated notes are the main source of misses in full-length works: a finger re-striking the same key
     every 64–96&nbsp;ms sometimes cannot get back up in time.</li>
-    <li>Everything is in simulation. The adaptation experiments perturb physics within ranges seen in training;
-    nothing here has run on a physical robot.</li>
+    <li>Everything is in simulation; nothing here has run on a physical robot.</li>
     <li>Results are reported on this project's own scores and metrics. They are not directly comparable with
     learned agents evaluated on the official RoboPianist environment.</li>
   </ul>
