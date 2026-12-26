@@ -35,6 +35,14 @@ def _load_json(path: str) -> dict:
     return {}
 
 
+
+def _fmt(value, digits: int) -> str:
+    """Format a metric that may be missing from a partial result JSON."""
+    try:
+        return f"{float(value):.{digits}f}"
+    except (TypeError, ValueError):
+        return "n/a"
+
 def build_showcase(
     out_path: str = "outputs/showcase.html",
     bench_json: str = "outputs/conservatory_bench.json",
@@ -64,14 +72,14 @@ def build_showcase(
         pedal_f1 = data.get("mean_sounding_f1_20hz")
         if pedal_f1 is None:
             pedal_f1 = data.get("mean_pedal_f1_20hz")
-        pedal_str = f" &middot; CC64 Pedal F1: <strong>{pedal_f1:.3f}</strong>" if pedal_f1 is not None else ""
+        pedal_str = f" &middot; CC64 Pedal F1: <strong>{_fmt(pedal_f1, 3)}</strong>" if pedal_f1 is not None else ""
         summary_line = (
             f"{data.get('total_matched')}/{data.get('total_planned')} notes "
-            f"({data.get('overall_hit_pct'):.1f}%) &middot; "
-            f"Mean Official 20Hz Frame F1: <strong>{data.get('mean_frame_f1_20hz'):.3f}</strong>"
+            f"({_fmt(data.get('overall_hit_pct'), 1)}%) &middot; "
+            f"Mean Official 20Hz Frame F1: <strong>{_fmt(data.get('mean_frame_f1_20hz'), 3)}</strong>"
             f"{pedal_str} "
             f"(vs. OmniPianist 0.550 zero-shot) &middot; "
-            f"Mean &plusmn;50ms Onset F1: <strong>{data.get('mean_onset_f1_50ms'):.3f}</strong> &middot; "
+            f"Mean &plusmn;50ms Onset F1: <strong>{_fmt(data.get('mean_onset_f1_50ms'), 3)}</strong> &middot; "
             f"Omitted: {data.get('total_omitted')} &middot; Strays: {data.get('total_strays')}"
         )
 
@@ -88,10 +96,12 @@ def build_showcase(
             f'class="preview" src="concert_dual_arm_bach.mp4"></video>'
         )
     da_summary = (
-        f"{da_data.get('total_matched', 781)}/{da_data.get('total_planned', 785)} notes "
-        f"({da_data.get('overall_hit_pct', 99.49):.2f}%) &middot; "
-        f"Mean 20Hz F1: <strong>{da_data.get('mean_frame_f1_20hz', 0.872):.3f}</strong> &middot; "
-        f"Mean &plusmn;50ms F1: <strong>{da_data.get('mean_onset_f1_50ms', 0.946):.3f}</strong> &middot; "
+        "No dual-arm results yet: run <code>robopianist dual-arm</code>."
+        if not da_data
+        else f"{da_data.get('total_matched')}/{da_data.get('total_planned')} notes "
+        f"({_fmt(da_data.get('overall_hit_pct'), 2)}%) &middot; "
+        f"Mean 20Hz F1: <strong>{_fmt(da_data.get('mean_frame_f1_20hz'), 3)}</strong> &middot; "
+        f"Mean &plusmn;50ms F1: <strong>{_fmt(da_data.get('mean_onset_f1_50ms'), 3)}</strong> &middot; "
         f"Palm Collisions: <strong>{da_data.get('total_palm_collisions', 0)}</strong> &middot; "
         f"Joint Limit Violations: <strong>{da_data.get('total_joint_limit_violations', 0)}</strong>"
     )
@@ -100,15 +110,15 @@ def build_showcase(
     if da_t3_data:
         da_extra_lines.append(
             f"10-Piece Tier 1&ndash;3 Prismatic: <strong>{da_t3_data.get('total_matched')}/{da_t3_data.get('total_planned')} "
-            f"({da_t3_data.get('overall_hit_pct', 0):.2f}%)</strong> &middot; "
-            f"20Hz F1: <strong>{da_t3_data.get('mean_frame_f1_20hz', 0):.3f}</strong> &middot; "
-            f"CC64 F1: <strong>{da_t3_data.get('mean_pedal_f1_20hz', 0):.3f}</strong>"
+            f"({_fmt(da_t3_data.get('overall_hit_pct', 0), 2)}%)</strong> &middot; "
+            f"20Hz F1: <strong>{_fmt(da_t3_data.get('mean_frame_f1_20hz', 0), 3)}</strong> &middot; "
+            f"CC64 F1: <strong>{_fmt(da_t3_data.get('mean_pedal_f1_20hz', 0), 3)}</strong>"
         )
     if da_hg_data:
         da_extra_lines.append(
             f"6-Piece Hinged-Key Levers: <strong>{da_hg_data.get('total_matched')}/{da_hg_data.get('total_planned')} "
-            f"({da_hg_data.get('overall_hit_pct', 0):.2f}%)</strong> &middot; "
-            f"20Hz F1: <strong>{da_hg_data.get('mean_frame_f1_20hz', 0):.3f}</strong> &middot; "
+            f"({_fmt(da_hg_data.get('overall_hit_pct', 0), 2)}%)</strong> &middot; "
+            f"20Hz F1: <strong>{_fmt(da_hg_data.get('mean_frame_f1_20hz', 0), 3)}</strong> &middot; "
             f"Palm Collisions: <strong>{da_hg_data.get('total_palm_collisions', 0)}</strong>"
         )
     if da_extra_lines:
@@ -121,19 +131,19 @@ def build_showcase(
             f'<section><h2>Expressive Dynamics Calibration &amp; Full-Length Marathons</h2>'
             f'<div class="banner">7-Step <code>ppp&rarr;fff</code> Physical Strike Staircase: '
             f'<strong>{st.get("matched", 0)}/{st.get("total", 0)}</strong> &middot; '
-            f'Pure-Physical Pearson <strong>r = {st.get("phys_pearson_r", 0):.3f}</strong> (MAE {st.get("phys_vel_mae", 0):.1f}) &middot; '
-            f'Blended <strong>r = {st.get("blended_pearson_r", 0):.3f}</strong> &middot; '
-            f'5-Piece Repertoire Blended <strong>r = {dyn_data.get("mean_blended_pearson_r", 0):.3f}</strong> &middot; '
-            f'CC64 Pedal IoU <strong>{dyn_data.get("mean_pedal_iou", 0):.3f}</strong></div>'
+            f'Pure-Physical Pearson <strong>r = {_fmt(st.get("phys_pearson_r", 0), 3)}</strong> (MAE {_fmt(st.get("phys_vel_mae", 0), 1)}) &middot; '
+            f'Blended <strong>r = {_fmt(st.get("blended_pearson_r", 0), 3)}</strong> &middot; '
+            f'5-Piece Repertoire Blended <strong>r = {_fmt(dyn_data.get("mean_blended_pearson_r", 0), 3)}</strong> &middot; '
+            f'CC64 Pedal IoU <strong>{_fmt(dyn_data.get("mean_pedal_iou", 0), 3)}</strong></div>'
         )
         if fl_data:
             extra_sections.append(
                 f'<div class="banner">4 Full-Length (<code>--full</code>) Concert Marathons: '
                 f'<strong>{fl_data.get("total_matched")}/{fl_data.get("total_planned")} '
-                f'({fl_data.get("overall_hit_pct", 0):.2f}%)</strong> &middot; '
-                f'20Hz F1: <strong>{fl_data.get("mean_frame_f1_20hz", 0):.3f}</strong> &middot; '
-                f'CC64 F1: <strong>{fl_data.get("mean_sounding_f1_20hz", 0):.3f}</strong> &middot; '
-                f'&plusmn;50ms F1: <strong>{fl_data.get("mean_onset_f1_50ms", 0):.3f}</strong> &middot; '
+                f'({_fmt(fl_data.get("overall_hit_pct", 0), 2)}%)</strong> &middot; '
+                f'20Hz F1: <strong>{_fmt(fl_data.get("mean_frame_f1_20hz", 0), 3)}</strong> &middot; '
+                f'CC64 F1: <strong>{_fmt(fl_data.get("mean_sounding_f1_20hz", 0), 3)}</strong> &middot; '
+                f'&plusmn;50ms F1: <strong>{_fmt(fl_data.get("mean_onset_f1_50ms", 0), 3)}</strong> &middot; '
                 f'Strays: <strong>{fl_data.get("total_strays", 0)}</strong></div>'
             )
         extra_sections.append("</section>")
@@ -171,9 +181,9 @@ def build_showcase(
             f'<section><h2>Neuro-Symbolic Z<sub>2</sub> DP Fingering (Real Human-Pianist MusicXML Held-Out 30%)</h2>'
             f'<div class="banner">Chopin Revolutionary &Eacute;tude unseen 30% suffix: '
             f'Symbolic DP <strong>{mxl_fg.get("symbolic_exact", 44)}/{mxl_fg.get("notes_total", 111)} '
-            f'({mxl_fg.get("symbolic_acc", 39.6):.1f}%)</strong> &rarr; '
+            f'({_fmt(mxl_fg.get("symbolic_acc", 39.6), 1)}%)</strong> &rarr; '
             f'Neuro-Symbolic Z<sub>2</sub> DP <strong>{mxl_fg.get("neuro_symbolic_exact", 53)}/{mxl_fg.get("notes_total", 111)} '
-            f'({mxl_fg.get("neuro_symbolic_acc", 47.7):.1f}%, +{mxl_fg.get("neuro_symbolic_acc", 47.7) - mxl_fg.get("symbolic_acc", 39.6):.1f}%)</strong> '
+            f'({_fmt(mxl_fg.get("neuro_symbolic_acc", 47.7), 1)}%, +{_fmt(mxl_fg.get("neuro_symbolic_acc", 47.7) - mxl_fg.get("symbolic_acc", 39.6), 1)}%)</strong> '
             f'&middot; 9,761 params &middot; Full Nakamura PIG v1.2 <code>M_gen/M_high/M_soft/M_rec</code> evaluator ready.</div></section>'
         )
 
@@ -261,8 +271,8 @@ def build_showcase(
     <div class="spotlight">
       <div>{da_video_html}</div>
       <div>
-        <h3>Bach Minuet in G (Full Piece, 204/204 = 100.0%, 20Hz F1 0.946)</h3>
-        <p class="sub">2&times; 7-DOF arms + 2&times; 24-DOF Shadow Hands + 88 keys (150 total DOFs), 12-D SE(3) whole-body OSQP IK, Salamander Grand SoundFont audio, and live RH&harr;LH palm + same-hand inter-finger collision capsules.</p>
+        <h3>Bach Minuet in G (Full Piece)</h3>
+        <p class="sub">2&times; 7-DOF arms + 2&times; 24-DOF Shadow Hands + 88 keys + sustain pedal (151 total DOFs), 12-D SE(3) whole-body OSQP IK, Salamander Grand SoundFont audio, and live RH&harr;LH palm + same-hand inter-finger collision capsules.</p>
         <div class="banner">{da_summary}</div>
       </div>
     </div>

@@ -177,6 +177,38 @@ def _load_or_plan_events(
     return all_ev, (pedals or None)
 
 
+
+CLIP_TAIL_SEC = 1.0
+
+
+def _clip_events(events: List[dict], max_seconds: float) -> List[dict]:
+    """Keep notes starting by `max_seconds` and cut their holds at `max_seconds + CLIP_TAIL_SEC`.
+
+    Filtering on onsets alone is not enough: the episode lasts until the last release, so one
+    long-held (or stuck MIDI) note would otherwise extend a short clip arbitrarily.
+    """
+    end = max_seconds + CLIP_TAIL_SEC
+    clipped: List[dict] = []
+    for e in events:
+        onset = float(e.get("onset_sec", e.get("onset", 0.0)))
+        if onset > max_seconds:
+            continue
+        e = dict(e)
+        cap = max(0.04, end - onset)
+        if e.get("notes"):
+            e["notes"] = [
+                {**n, **({"duration_sec": min(float(n["duration_sec"]), cap)} if "duration_sec" in n else {}),
+                 **({"duration": min(float(n["duration"]), cap)} if "duration" in n else {})}
+                for n in e["notes"]
+            ]
+        if e.get("contacts"):
+            e["contacts"] = [
+                {**c, **({"hold_end_sec": min(float(c["hold_end_sec"]), end)} if "hold_end_sec" in c else {})}
+                for c in e["contacts"]
+            ]
+        clipped.append(e)
+    return clipped
+
 def render_plan_video(
     plan_path: str,
     out_path: str,
@@ -213,7 +245,7 @@ def render_plan_video(
                     if b >= shift
                 ]
     if max_seconds is not None:
-        events = [e for e in events if float(e.get("onset_sec", e.get("onset", 0.0))) <= max_seconds]
+        events = _clip_events(events, float(max_seconds))
 
     if hands == "both" and not any(int(e.get("staff", 1)) == 2 for e in events):
         hands = "right"
@@ -425,7 +457,7 @@ def render_plan_video(
         if ext.lower() == ".mp4" and not ffmpeg:
             print(
                 "[render_video] ffmpeg not installed; wrote animated WebP + stereo WAV.\n"
-                f"  Install ffmpeg (`brew install ffmpeg`) to export synced MP4 directly."
+                "  Install ffmpeg (`brew install ffmpeg`) to export synced MP4 directly."
             )
 
     if compute_metrics:

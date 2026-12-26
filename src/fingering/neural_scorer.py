@@ -18,6 +18,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from src.checkpoint import safe_torch_load
+
 from src.fingering.constraints import BiomechanicalHand, FingerState
 
 try:
@@ -496,6 +498,8 @@ class NeuralTransitionScorer:
         if HAS_TORCH and path.endswith(".pt"):
             torch.save(payload, path)
         else:
+            if not path.endswith(".npz"):
+                path = path + ".npz"  # np.savez appends it anyway; load() resolves the same name
             np.savez(
                 path,
                 meta=np.array([self.in_dim, self.hidden1, self.hidden2], dtype=np.int32),
@@ -510,7 +514,7 @@ class NeuralTransitionScorer:
         if path.endswith(".pt"):
             if not HAS_TORCH:
                 raise RuntimeError("PyTorch is required to load .pt NeuralTransitionScorer checkpoints.")
-            payload = torch.load(path, map_location="cpu", weights_only=False)
+            payload = safe_torch_load(path)
             obj = cls(
                 in_dim=int(payload["in_dim"]),
                 hidden1=int(payload["hidden1"]),
@@ -525,6 +529,8 @@ class NeuralTransitionScorer:
                 obj.net.eval()
             return obj
 
+        if not os.path.exists(path) and os.path.exists(path + ".npz"):
+            path = path + ".npz"
         data = np.load(path)
         meta = data["meta"]
         e_scale = float(data["energy_scale"][0]) if "energy_scale" in data.files else 0.0

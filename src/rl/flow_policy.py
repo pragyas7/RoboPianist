@@ -23,6 +23,8 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from src.checkpoint import safe_torch_load
+
 try:
     import torch
     import torch.nn as nn
@@ -814,7 +816,7 @@ class ActionChunkFlowTransformer:
     def load(cls, path: str, device: Optional[str] = None) -> "ActionChunkFlowTransformer":
         if not HAS_TORCH:
             raise RuntimeError("PyTorch is required to load ActionChunkFlowTransformer checkpoints.")
-        payload = torch.load(path, map_location="cpu", weights_only=False)
+        payload = safe_torch_load(path)
         pol = cls(
             obs_dim=int(payload["obs_dim"]),
             act_dim=int(payload["act_dim"]),

@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import math
 import mimetypes
 import os
 import re
@@ -36,6 +37,7 @@ from typing import Any, Dict, List, Optional, Tuple
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from scripts.render_video import render_plan_video
+from src.paths import resolve_repo_path
 
 
 BUILTIN_EXAMPLES: List[Tuple[str, str]] = [
@@ -53,9 +55,29 @@ def available_examples() -> List[Dict[str, str]]:
     """Return built-in conservatory scores present on disk."""
     out = []
     for idx, (label, path) in enumerate(BUILTIN_EXAMPLES):
+        path = resolve_repo_path(path)
         if os.path.exists(path):
             out.append({"id": str(idx), "label": label, "path": path})
     return out
+
+
+VALID_HANDS = ("both", "right", "left")
+VALID_POLICIES = ("nominal", "flow")
+MIN_CLIP_SEC = 2.0
+MAX_CLIP_SEC = 45.0
+DEFAULT_CLIP_SEC = 10.0
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+def _clamp_clip_seconds(value: Any) -> float:
+    """Parse a requested clip length; blank, non-finite or non-numeric values give the default."""
+    try:
+        sec = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_CLIP_SEC
+    if not math.isfinite(sec):
+        return DEFAULT_CLIP_SEC
+    return float(min(MAX_CLIP_SEC, max(MIN_CLIP_SEC, sec)))
 
 
 def run_concert_demo(
@@ -71,9 +93,18 @@ def run_concert_demo(
     height: int = 450,
     out_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Run end-to-end score -> fingering -> MuJoCo -> synced video + official 20 Hz F1 metrics."""
+    """Run end-to-end score -> fingering -> MuJoCo -> synced video + official 20 Hz F1 metrics.
+
+    `max_seconds` is clamped to [MIN_CLIP_SEC, MAX_CLIP_SEC]: every frame is held in memory,
+    so an unbounded clip from an untrusted request could exhaust RAM.
+    """
     if not os.path.exists(score_path):
         raise FileNotFoundError(f"Score file not found: {score_path}")
+    if hands not in VALID_HANDS:
+        raise ValueError(f"hands must be one of {VALID_HANDS}, got {hands!r}")
+    if policy not in VALID_POLICIES:
+        raise ValueError(f"policy must be one of {VALID_POLICIES}, got {policy!r}")
+    max_seconds = _clamp_clip_seconds(max_seconds)
 
     target_dir = out_dir or os.path.join("outputs", "demo_runs")
     os.makedirs(target_dir, exist_ok=True)
@@ -81,8 +112,10 @@ def run_concert_demo(
     safe_stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", os.path.splitext(os.path.basename(score_path))[0])[:36]
     out_video = os.path.join(target_dir, f"{safe_stem}_{run_id}.mp4")
 
-    nf_path = "outputs/neural_fingering.pt" if (neural_fingering and os.path.exists("outputs/neural_fingering.pt")) else None
-    flow_path = "outputs/flow_mirror_v2.pt" if (policy == "flow" and os.path.exists("outputs/flow_mirror_v2.pt")) else None
+    nf_ckpt = resolve_repo_path("outputs/neural_fingering.pt")
+    flow_ckpt = resolve_repo_path("outputs/flow_mirror_v2.pt")
+    nf_path = nf_ckpt if (neural_fingering and os.path.exists(nf_ckpt)) else None
+    flow_path = flow_ckpt if (policy == "flow" and os.path.exists(flow_ckpt)) else None
     eff_policy = "flow" if flow_path else "nominal"
 
     t0 = time.perf_counter()
@@ -93,7 +126,7 @@ def run_concert_demo(
         fps=int(fps),
         width=int(width),
         height=int(height),
-        max_seconds=float(max_seconds) if max_seconds and max_seconds > 0 else None,
+        max_seconds=max_seconds,
         dual_arm=bool(dual_arm),
         hinged=bool(hinged),
         compute_metrics=True,
@@ -348,8 +381,38 @@ def launch_http_demo(host: str = "127.0.0.1", port: int = 7860, out_dir: str = "
 
             self.send_error(HTTPStatus.NOT_FOUND)
 
+        def _reject_request(self, path: str) -> Optional[Tuple[int, str]]:
+            """Refuse cross-site and oversized requests before reading the body.
+
+            Browsers send any site's "simple" POSTs (text/plain, no preflight) to localhost, so
+            the server requires the exact content type its own page sends and a same-host Origin.
+            """
+            expected = {"/api/run_example": "application/json", "/api/run_upload": "application/octet-stream"}
+            if path not in expected:
+                return HTTPStatus.NOT_FOUND, "Not found"
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype != expected[path]:
+                return HTTPStatus.UNSUPPORTED_MEDIA_TYPE, f"Content-Type must be {expected[path]}"
+            origin = self.headers.get("Origin")
+            if origin is not None:
+                host = (self.headers.get("Host") or "").lower()
+                if urllib.parse.urlparse(origin).netloc.lower() != host:
+                    return HTTPStatus.FORBIDDEN, "Cross-origin requests are not allowed"
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return HTTPStatus.BAD_REQUEST, "Invalid Content-Length"
+            if clen < 0 or clen > MAX_UPLOAD_BYTES:
+                return HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"Body must be at most {MAX_UPLOAD_BYTES} bytes"
+            return None
+
         def do_POST(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
+            rejected = self._reject_request(parsed.path)
+            if rejected is not None:
+                status, msg = rejected
+                self._send_json({"error": msg}, status=int(status))
+                return
             clen = int(self.headers.get("Content-Length", "0"))
             body = self.rfile.read(clen) if clen > 0 else b""
 
@@ -367,7 +430,7 @@ def launch_http_demo(host: str = "127.0.0.1", port: int = 7860, out_dir: str = "
                         dual_arm=bool(req.get("dual_arm", False)),
                         hinged=bool(req.get("hinged", False)),
                         policy=str(req.get("policy", "nominal")),
-                        max_seconds=float(req.get("max_seconds", 10.0)),
+                        max_seconds=req.get("max_seconds", DEFAULT_CLIP_SEC),
                         out_dir=abs_out,
                     )
                 elif parsed.path == "/api/run_upload":
@@ -381,7 +444,7 @@ def launch_http_demo(host: str = "127.0.0.1", port: int = 7860, out_dir: str = "
                     dual_arm = (qs.get("dual_arm") or ["0"])[0] == "1"
                     hinged = (qs.get("hinged") or ["0"])[0] == "1"
                     policy = (qs.get("policy") or ["nominal"])[0]
-                    max_sec = float((qs.get("max_seconds") or ["10"])[0])
+                    max_sec = (qs.get("max_seconds") or [DEFAULT_CLIP_SEC])[0]
                     with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
                         tf.write(body)
                         tmp_score = tf.name
@@ -411,6 +474,9 @@ def launch_http_demo(host: str = "127.0.0.1", port: int = 7860, out_dir: str = "
                         "metrics": res["metrics"],
                     }
                 )
+            except (ValueError, FileNotFoundError, RuntimeError) as exc:
+                # Bad parameters, unparsable scores and "no notes to play" are client errors
+                self._send_json({"error": str(exc)}, status=400)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=500)
 
