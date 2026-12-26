@@ -2,6 +2,9 @@
 
 [![CI](https://github.com/pragyas7/RoboPianist/actions/workflows/ci.yml/badge.svg)](https://github.com/pragyas7/RoboPianist/actions/workflows/ci.yml)
 
+<p align="center"><a href="docs/media/hero_dual_arm_bach.mp4"><img src="docs/media/hero_dual_arm_bach.webp" width="820" alt="Two 7-DOF robot arms with Shadow Hands playing Bach's Minuet in G in MuJoCo"></a><br>
+<sub>The 62-DOF dual-arm robot playing Bach's Minuet in G. Click for the video with sound.</sub></p>
+
 Simulated robot hands that read sheet music and play it. Two Shadow Hands on 6-DOF gantries, or a full 62-DOF robot (two 7-DOF KUKA-class arms carrying two Shadow Hands), play MusicXML and MIDI scores on an 88-key MuJoCo piano under full gravity. The repertoire runs from Bach minuets to Chopin études, Liszt's *La Campanella* and a 3-staff Pletnev transcription, and each performance is rendered as video with audio.
 
 The core is a classical pipeline: score ingestion → kinematics-aware fingering → planning → a 1 kHz per-finger controller with a QP safety shield. On top of it sit three learning tracks: a mirror-equivariant flow-matching transformer that plays unseen pieces with no controller in the loop, a tactile TD-MPC2 world model that adapts to perturbed physics, and a neuro-symbolic fingering scorer.
@@ -13,6 +16,19 @@ The core is a classical pipeline: score ingestion → kinematics-aware fingering
 - **62-DOF dual-arm robot**: **782/786 (99.5%)** on 6 pieces with 0 palm collisions and 0 joint-limit violations, and essentially unchanged with every arm joint capped at the real KUKA iiwa **3.1 rad/s** (783/786).
 - **Adaptation to perturbed physics**: with keys 65% stiffer, actuators 45% weaker and a 7 mm lateral drift, the nominal controller hits 4/44 notes. A tactile TD-MPC2 world model recovers **43.6/44** (mean of 5 seeds, 0 wrong keys) after 6 adaptation rollouts, against 10.6/44 for model-free ES with the same budget.
 - **Zero-shot neural policy**: one 5.1M-parameter transformer plays 3 held-out pieces at a mean 20 Hz F1 of **0.779** with no controller at test time, and transfers to hinged keys and the 62-DOF robot without retraining.
+
+### Performances
+
+Click a clip for the video with sound. In the falling-notes view, the right hand is gold and the left hand is blue.
+
+| | |
+| :---: | :---: |
+| [<img src="docs/media/winter_wind.webp" width="400" alt="Gantry Shadow Hands playing Chopin's Winter Wind etude">](docs/media/winter_wind.mp4) | [<img src="docs/media/campanella.webp" width="400" alt="Gantry Shadow Hands playing Liszt's La Campanella">](docs/media/campanella.mp4) |
+| Chopin, *Winter Wind* étude (sixteenth-note runs) | Liszt, *La Campanella* (leaps and a hand crossing) |
+| [<img src="docs/media/dual_arm_bach.webp" width="400" alt="Dual-arm robot playing Bach with the falling-notes view">](docs/media/dual_arm_bach.mp4) | [<img src="docs/media/flow_twinkle.webp" width="400" alt="Neural flow policy playing an unseen piece">](docs/media/flow_twinkle.mp4) |
+| Dual-arm robot with the falling-notes view | Neural policy on a piece it never saw, no controller in the loop |
+
+A project page with every clip and the full programme lives in [`docs/index.html`](docs/index.html), and is built by `python scripts/build_project_page.py`.
 
 ## How it works
 
@@ -75,6 +91,7 @@ robopianist train-fingering --mxl-dir data/raw --seed 0                         
 robopianist train-flow --eval-only --checkpoint outputs/flow_mirror_v2.pt --dataset outputs/mirror_v2_dataset.npz [--hinged | --dual-arm]
 for s in 0 1 2 3 4; do robopianist bench-wm --backend torch --multi-piece --unseen-suite --seed $s \
   --out outputs/tdmpc2_world_model_seed$s.pt --json-out outputs/tactile_tdmpc2_bench_seed$s.json; done
+python scripts/run_ablations.py --all --workers 8                                   # component ablations (~4 min)
 robopianist report                                                                   # renders every table below from outputs/*.json
 ```
 
@@ -157,6 +174,30 @@ About half of the remaining misses (La Campanella, Pas de Deux) are fast repeate
 
 - 10 pieces incl. 4 Tier 3 (prismatic keys): **Total:** 1416/1435 notes (98.68%), mean 20 Hz F1 0.783 (with pedal 0.885), ±50 ms onset F1 0.895, 5 strays, 0 palm collisions, 0 joint-limit violations.
 - 6 pieces on hinged keys: **Total:** 782/786 notes (99.49%), mean 20 Hz F1 0.894 (with pedal 0.928), ±50 ms onset F1 0.941, 2 strays, 0 palm collisions, 0 joint-limit violations.
+
+### What each component contributes (`scripts/run_ablations.py`)
+
+Each row disables one component and reruns the 16-piece suite:
+
+| Configuration (16-piece suite) | Notes hit | Omitted | 20 Hz F1 | ±50 ms onset F1 | Strays | Palm-contact steps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full system | 2,188/2,206 | 0 | 0.815 | 0.954 | 2 | 0 |
+| No predictive fast-passage trigger | 2,189/2,206 | 0 | 0.814 | 0.950 | 3 | 0 |
+| No online strike-lead adaptation | 2,189/2,206 | 0 | 0.812 | 0.953 | 3 | 0 |
+| No QP palm-separation shield | 2,190/2,206 | 0 | 0.815 | 0.955 | 2 | 178 |
+| No crossing hover | 2,184/2,206 | 0 | 0.815 | 0.952 | 2 | 2 |
+| Neither shield nor hover | 2,189/2,206 | 0 | 0.814 | 0.953 | 5 | 1,255 |
+| No two-staff chord sharing | 2,188/2,206 | 0 | 0.790 | 0.938 | 2 | 0 |
+| No chord rolling | 2,167/2,183 | 23 | 0.841 | 0.963 | 2 | 0 |
+
+Online velocity calibration (`bench-dynamics`): repertoire physical r 0.441 with, 0.407 without; staircase r 0.993 with, 0.984 without.
+
+What the ablations show:
+- **Hand safety does the most work.** Without the QP shield and the crossing hover, the palms touch during 1,255 simulation steps; each mechanism alone leaves some contact (178 and 2 steps).
+- **Two-staff chord sharing** is worth 0.025 frame F1 and 0.016 onset F1.
+- **The predictive trigger matters where it is meant to.** In fast passages it raises onset F1 on the Revolutionary Étude from 0.902 to 0.944 and on La Campanella from 0.944 to 0.960, and changes little elsewhere.
+- **Online strike-lead adaptation** has a small effect on this suite.
+- **Chord rolling is a trade-off.** It keeps 23 notes that no hand can span at once (on Nocturne, Revolutionary, La Campanella and Pas de Deux) by arpeggiating them, at the price of strict timing metrics: frame F1 is 0.841 without it, but those notes are then simply not played.
 
 ### Dynamics (`robopianist bench-dynamics`)
 
