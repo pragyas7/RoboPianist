@@ -51,6 +51,25 @@ from src.rl.world_model import (
 )
 
 
+
+# Pretraining domain-randomization ranges (multipliers; drift in metres, either sign).
+DR_RANGES = {
+    "key_stiff_scale": (0.80, 1.95),
+    "act_gain_scale": (0.42, 1.10),
+    "key_damp_scale": (0.80, 2.30),
+    "drift_m": (-0.0085, 0.0085),
+}
+
+
+def in_pretraining_range(params: dict) -> bool:
+    """Whether a perturbation lies inside the ranges the world model was pretrained on."""
+    for key in ("key_stiff_scale", "act_gain_scale", "key_damp_scale"):
+        lo, hi = DR_RANGES[key]
+        if not lo <= float(params.get(key, 1.0)) <= hi:
+            return False
+    lo, hi = DR_RANGES["drift_m"]
+    return all(lo <= float(params.get(k, 0.0)) <= hi for k in ("rh_drift_m", "lh_drift_m"))
+
 def encode_phys_vector(
     key_stiff_scale: float,
     act_gain_scale: float,
@@ -230,9 +249,9 @@ def collect_multi_piece_dr_buffer(
         if len(ev_win) < 4:
             continue
         for k in range(regimes_per_piece):
-            stiff = float(rng.uniform(0.80, 1.95))
-            gain = float(rng.uniform(0.42, 1.10))
-            damp = float(rng.uniform(0.80, 2.30))
+            stiff = float(rng.uniform(*DR_RANGES["key_stiff_scale"]))
+            gain = float(rng.uniform(*DR_RANGES["act_gain_scale"]))
+            damp = float(rng.uniform(*DR_RANGES["key_damp_scale"]))
             if k % 3 == 0:
                 # Asymmetric opposite-sign RH/LH drift
                 rh_drift = float(rng.uniform(-0.0085, 0.0085))
@@ -834,6 +853,26 @@ def main() -> None:
                 twinkle_hands,
                 dict(key_stiff_scale=1.70, act_gain_scale=0.50, key_damp_scale=1.8, rh_drift_m=+0.0065, lh_drift_m=+0.0065),
             ),
+            # Outside the pretraining randomization ranges (DR_RANGES): the real test of adaptation.
+            # Drift stays within the residual's +/-10 mm authority so it is correctable at all.
+            (
+                "Out of range: stiffness x2.2, gain x0.38 (Revolutionary)",
+                events,
+                "both",
+                dict(key_stiff_scale=2.20, act_gain_scale=0.38, key_damp_scale=1.0, rh_drift_m=+0.0070, lh_drift_m=+0.0070),
+            ),
+            (
+                "Out of range: drift -9.5mm, damping x2.8 (Revolutionary)",
+                events,
+                "both",
+                dict(key_stiff_scale=1.50, act_gain_scale=0.60, key_damp_scale=2.8, rh_drift_m=-0.0095, lh_drift_m=-0.0095),
+            ),
+            (
+                "Out of range, unseen piece: Twinkle drift +9.5mm, stiffness x2.1",
+                twinkle_ev,
+                twinkle_hands,
+                dict(key_stiff_scale=2.10, act_gain_scale=0.45, key_damp_scale=1.8, rh_drift_m=+0.0095, lh_drift_m=+0.0095),
+            ),
         ]
         print("\n=== Unseen Physics Regimes & Unseen Piece Generalization (Same Pretrained Tactile TD-MPC2, 6 Rollouts) ===")
         print("| Unseen Regime | Base Hits | Adapted Hits | Strays | Base 20Hz F1 | Adapted 20Hz F1 | Inferred Drift (R/L) |")
@@ -857,6 +896,7 @@ def main() -> None:
                 {
                     "regime": title,
                     "true_params": kw,
+                    "in_pretraining_range": in_pretraining_range(kw),
                     "base": u_base,
                     "adapted": {k: v for k, v in u_adp.items() if k != "inferred_phys"},
                     "inferred_phys": ip,
