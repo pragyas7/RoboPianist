@@ -26,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -1563,6 +1564,8 @@ def main() -> None:
     parser.add_argument("--v3-max-sec", type=float, default=75.0, help="Per-piece window the v2 dataset was recorded with (--max-sec).")
     parser.add_argument("--workers", type=int, default=8, help="Worker processes for v2->v3 dataset conversion.")
     parser.add_argument("--out", default=None)
+    parser.add_argument("--seed", type=int, default=0, help="Offset for model-init, training and DAgger seeds.")
+    parser.add_argument("--json-out", default=None, help="With --eval-only: save the results table as JSON.")
     args = parser.parse_args()
 
     if args.eval_only:
@@ -1596,6 +1599,7 @@ def main() -> None:
         print("| Split | Piece | 20Hz F1 | ±50ms Onset F1 | Hits/Planned | Strays | Palm Collisions |")
         print("| --- | --- | ---: | ---: | ---: | ---: | ---: |")
         u_f1s, u_of1s = [], []
+        eval_rows: List[Dict[str, object]] = []
         for split, ent in eval_entries:
             rm, _ = rollout_mirror_policy_in_mujoco(
                 pol,
@@ -1612,6 +1616,7 @@ def main() -> None:
             if "Unseen" in split:
                 u_f1s.append(rm["frame_f1"])
                 u_of1s.append(rm["onset_f1"])
+            eval_rows.append({"split": split, **{k: rm[k] for k in ("title", "frame_f1", "onset_f1", "hits", "planned", "strays", "hand_collisions")}})
             print(
                 f"| {split} | {rm['title']} | {rm['frame_f1']:.3f} | {rm['onset_f1']:.3f} | "
                 f"{rm['hits']}/{rm['planned']} | {rm['strays']} | {rm['hand_collisions']} |",
@@ -1622,6 +1627,16 @@ def main() -> None:
                 f"\nMean Unseen Zero-Shot ({len(u_f1s)} pieces, {tag}): "
                 f"20Hz Frame F1 = {float(np.mean(u_f1s)):.3f}, ±50ms Onset F1 = {float(np.mean(u_of1s)):.3f}"
             )
+        if args.json_out:
+            os.makedirs(os.path.dirname(os.path.abspath(args.json_out)) or ".", exist_ok=True)
+            with open(args.json_out, "w", encoding="utf-8") as f:
+                json.dump({
+                    "checkpoint": ckpt, "embodiment": tag, "obs_version": obs_ver,
+                    "mean_unseen_frame_f1": float(np.mean(u_f1s)) if u_f1s else None,
+                    "mean_unseen_onset_f1": float(np.mean(u_of1s)) if u_of1s else None,
+                    "pieces": eval_rows,
+                }, f, indent=2)
+            print(f"Saved {args.json_out}")
         return
 
     if args.fingering_free:
@@ -1733,6 +1748,7 @@ def main() -> None:
             n_layers=args.layers,
             dropout=args.dropout,
             device=args.device,
+            seed=42 + args.seed,
         )
         stats = pol.train_cfm(
             obs_tr_c,
@@ -1746,6 +1762,7 @@ def main() -> None:
             act_val=act_va_c,
             streaming=True if args.streaming else None,
             log_every=5,
+            seed=42 + args.seed,
         )
         wall = time.perf_counter() - t0
         pol_meta = {
@@ -1757,6 +1774,7 @@ def main() -> None:
             "test_pids": [int(p) for p in held_out_pids],
             "val_pids": [int(p) for p in val_pids],
             "val_protocol": "test-leaky" if leaky_val else f"{args.val_holdout}:seed={args.val_seed}",
+            "train_seed": int(args.seed),
             # Dataset-independent record of the zero-shot pieces, checked by --eval-only
             "test_score_paths": [
                 str(data["score_paths"][p]) for p in held_out_pids
@@ -1840,7 +1858,7 @@ def main() -> None:
                 resume=True,
                 streaming=True if args.streaming else None,
                 log_every=5,
-                seed=42 + rnd,
+                seed=42 + rnd + 1000 * args.seed,
             )
             pol.save(args.out, meta=pol_meta)
             print(

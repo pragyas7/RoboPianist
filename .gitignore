@@ -13,3 +13,13 @@ outputs/
 assets/*.sf2
 sim_debug.txt
 sim_output*.txt
+
+# LaTeX build artifacts (main.pdf is committed)
+docs/paper/*.aux
+docs/paper/*.log
+docs/paper/*.out
+docs/paper/*.fls
+docs/paper/*.fdb_latexmk
+docs/paper/*.bbl
+docs/paper/*.blg
+docs/paper/*.synctex.gz

@@ -199,6 +199,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--fingering-free", "--v3", dest="fingering_free", action="store_true",
         help="Flow v3: score-only policy with no DP fingering input (train converts v2 dataset; eval never calls DPSolver).",
     )
+    p_flow.add_argument("--seed", type=int, default=0, help="Offset for model-init, training and DAgger seeds.")
+    p_flow.add_argument("--json-out", default=None, help="With --eval-only: save the results table as JSON.")
     p_flow.add_argument("--out", default=None)
 
     p_wm = sub.add_parser("bench-wm", help="Benchmark Base vs Model-Free RL vs Tactile-Context TD-MPC2.")
@@ -586,6 +588,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             flow_argv.append("--overwrite")
         if args.fingering_free:
             flow_argv.append("--fingering-free")
+        flow_argv.extend(["--seed", str(args.seed)])
+        if args.json_out:
+            flow_argv.extend(["--json-out", args.json_out])
         if args.out:
             flow_argv.extend(["--out", args.out])
         sys.argv = flow_argv
