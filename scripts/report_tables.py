@@ -227,6 +227,25 @@ def tdmpc2() -> None:
     print()
 
 
+def flow_heldout() -> None:
+    d = _load("outputs/flow_heldout_corpus.json")
+    if not d:
+        return
+    c, fl = d["controller"], d["flow"]
+    print(f"{d['num_pieces']} music21-corpus pieces absent from the training data, {d['window_sec']:.0f} s excerpts, "
+          "mean with bootstrap 95% CI:\n")
+    print("| Player | Notes hit | 20 Hz F1 | ±50 ms onset F1 | Strays |")
+    print("| --- | ---: | ---: | ---: | ---: |")
+    for label, r in (("Classical controller", c), ("Flow policy (zero-shot)", fl)):
+        lo, hi = r["frame_f1_ci95"]
+        olo, ohi = r["onset_f1_ci95"]
+        print(
+            f"| {label} | {r['total_matched']:,}/{r['total_planned']:,} | {r['mean_frame_f1']:.3f} ({lo:.3f}–{hi:.3f}) | "
+            f"{r['mean_onset_f1']:.3f} ({olo:.3f}–{ohi:.3f}) | {r['total_strays']:,} |"
+        )
+    print()
+
+
 ABLATION_LABELS = {
     "full": "Full system",
     "no_predictive": "No predictive fast-passage trigger",
@@ -276,6 +295,7 @@ SECTIONS: Dict[str, Callable[[], None]] = {
     "fingering": fingering,
     "tdmpc2": tdmpc2,
     "ablations": ablations,
+    "flow-heldout": flow_heldout,
 }
 
 

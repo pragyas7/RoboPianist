@@ -177,3 +177,28 @@ def test_teleop_with_every_event_past_the_time_limit():
         [TeleopEvent(1.0, "note_on", 60, 80), TeleopEvent(1.3, "note_off", 60, 0)], max_seconds=0.2
     )
     assert res.notes_requested == 0 and res.strikes == []
+
+
+def test_report_renders_without_results(tmp_path, monkeypatch, capsys):
+    import scripts.report_tables as rt
+
+    monkeypatch.setattr(rt, "REPO_ROOT", str(tmp_path))
+    assert rt.main([]) == 0
+    out = capsys.readouterr().out
+    assert "not found" in out and "Traceback" not in out
+
+
+def test_ablation_driver_rejects_unknown_names():
+    from scripts.run_ablations import ABLATIONS, main
+
+    assert "full" in ABLATIONS and "no_shield" in ABLATIONS
+    with pytest.raises(SystemExit):
+        main(["not_an_ablation"])
+
+
+def test_heldout_corpus_key_is_machine_independent():
+    from scripts.eval_flow_heldout import _corpus_key
+
+    a = "/home/ci/venv/lib/python3.11/site-packages/music21/corpus/mozart/k155/movement1.mxl"
+    b = "/Users/x/.venv/lib/python3.9/site-packages/music21/corpus/mozart/k155/movement1.mxl"
+    assert _corpus_key(a) == _corpus_key(b) == "mozart/k155/movement1.mxl"

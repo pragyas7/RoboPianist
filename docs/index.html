@@ -202,9 +202,10 @@ and the controller hits 4 of 44 notes in a Chopin passage. A tactile world model
 after six practice runs, averaged over 5 training seeds, without a single wrong key. Model-free
 search with the same six runs reaches 10.6.</p>
     <p>A single 5-million-parameter transformer, trained by imitation on 66 minutes of the controller's
-    playing, plays three pieces it never saw with a mean frame F1 of <strong>0.779</strong>, and transfers
-    without retraining to hinged keys and to the two-arm robot. It is still well short of the controller: it
-    presses far more wrong keys (31–90 per piece against 0–1).</p>
+    playing, drives the hands on its own. On 30 works it never trained on it reaches a mean
+    frame F1 of <strong>0.71</strong> against 0.81
+    for the controller, and it transfers without retraining to hinged keys and to the two-arm robot. It is still
+    well short of the controller: it finds about two thirds of the notes and presses many wrong keys.</p>
   </div>
 </section>
 

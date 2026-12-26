@@ -15,7 +15,7 @@ The core is a classical pipeline: score ingestion → kinematics-aware fingering
 - **Full-length concert works** (Ballade No. 1, Winter Wind, La Campanella, Pas de Deux, ~16k notes): **15,760/16,203 (97.3%)** hit, 2 wrong keys.
 - **62-DOF dual-arm robot**: **782/786 (99.5%)** on 6 pieces with 0 palm collisions and 0 joint-limit violations, and essentially unchanged with every arm joint capped at the real KUKA iiwa **3.1 rad/s** (783/786).
 - **Adaptation to perturbed physics**: with keys 65% stiffer, actuators 45% weaker and a 7 mm lateral drift, the nominal controller hits 4/44 notes. A tactile TD-MPC2 world model recovers **43.6/44** (mean of 5 seeds, 0 wrong keys) after 6 adaptation rollouts, against 10.6/44 for model-free ES with the same budget.
-- **Zero-shot neural policy**: one 5.1M-parameter transformer plays 3 held-out pieces at a mean 20 Hz F1 of **0.779** with no controller at test time, and transfers to hinged keys and the 62-DOF robot without retraining.
+- **Zero-shot neural policy**: one 5.1M-parameter transformer plays **30 pieces it never trained on** at a mean 20 Hz F1 of **0.705** (95% CI 0.667–0.742; the controller scores 0.809 on the same excerpts) with no controller at test time, and transfers to hinged keys and the 62-DOF robot without retraining. It still presses far more wrong keys than the controller.
 
 ### Performances
 
@@ -92,6 +92,7 @@ robopianist train-flow --eval-only --checkpoint outputs/flow_mirror_v2.pt --data
 for s in 0 1 2 3 4; do robopianist bench-wm --backend torch --multi-piece --unseen-suite --seed $s \
   --out outputs/tdmpc2_world_model_seed$s.pt --json-out outputs/tactile_tdmpc2_bench_seed$s.json; done
 python scripts/run_ablations.py --all --workers 8                                   # component ablations (~4 min)
+python scripts/eval_flow_heldout.py --count 30 --workers 8                           # neural policy on 30 unseen works (~5 min)
 robopianist report                                                                   # renders every table below from outputs/*.json
 ```
 
@@ -243,6 +244,17 @@ At test time no controller is in the loop: the policy's joint targets drive the 
 | **Held out** | RoboPianist Official: Nocturne Op. 9/2 | 0.705 | 0.665 | 0.732 | 0.576 |
 | **Held out** | Chopin Nocturne in C♯ minor | 0.744 | 0.724 | 0.759 | 0.535 |
 | **Mean held out** | 20 Hz F1 (±50 ms onset F1) | **0.779** (0.512) | **0.759** (0.530) | **0.794** (0.580) | 0.580 |
+
+**Broader held-out test (`python scripts/eval_flow_heldout.py`).** Three test pieces is a small sample, so the same checkpoint was also run on 30 further `music21.corpus` works: quartet and sonata movements by Mozart, Beethoven, Haydn and Schumann, plus 5 Bach chorales. Each was checked against the training data by work, not just by file path: the same movement in another file format, and corpus copies of built-in scores, are excluded. The classical controller was run on the same 20 s excerpts:
+
+30 music21-corpus pieces absent from the training data, 20 s excerpts, mean with bootstrap 95% CI:
+
+| Player | Notes hit | 20 Hz F1 | ±50 ms onset F1 | Strays |
+| --- | ---: | ---: | ---: | ---: |
+| Classical controller | 5,346/5,466 | 0.809 (0.780–0.838) | 0.931 (0.908–0.952) | 27 |
+| Flow policy (zero-shot) | 3,736/5,466 | 0.705 (0.667–0.742) | 0.588 (0.545–0.632) | 3,688 |
+
+On these 30 works the network is clearly weaker than on the original 3 test pieces (0.705 vs 0.779). It hits about two thirds of the notes and presses roughly 120 wrong keys per excerpt, so its frame F1 benefits from holding the notes it does find. The gap to the controller (0.809) is the honest measure of where imitation currently stands.
 
 Run from the raw score (the policy chooses the starting pose), the network hits most notes but also presses many wrong keys: 31–90 strays per piece, against 0–1 for the classical controller. Its onsets are looser (±50 ms F1 0.5–0.6). For context, the flow-matching OmniPianist ([Chen et al., 2025](https://arxiv.org/abs/2511.02504)) reports a 0.55 mean F1 zero-shot on 100 novel songs. That setting is far broader (no planner-provided fingering, many more pieces), so the numbers are not directly comparable.
 

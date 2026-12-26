@@ -115,7 +115,7 @@ def build(out_path: str) -> str:
     if not (cons and full and dual and kuka):
         raise SystemExit("Missing benchmark JSONs in outputs/: run the benchmarks first (see README).")
     wm = _tdmpc2_mean()
-    flow_unseen = "0.779"  # flow v2 eval-only mean of 3 held-out pieces (README, train-flow --eval-only)
+    heldout = _load("outputs/flow_heldout_corpus.json")
 
     css = CSS
     gallery = "\n".join(
@@ -134,6 +134,15 @@ and the controller hits {wm['base']:.0f} of {wm['planned']} notes in a Chopin pa
 after six practice runs, averaged over {wm['seeds']} training seeds, without a single wrong key. Model-free
 search with the same six runs reaches {wm['es']:.1f}.</p>"""
         if wm
+        else ""
+    )
+    flow_text = (
+        f"""<p>A single 5-million-parameter transformer, trained by imitation on 66 minutes of the controller's
+    playing, drives the hands on its own. On {heldout['num_pieces']} works it never trained on it reaches a mean
+    frame F1 of <strong>{heldout['flow']['mean_frame_f1']:.2f}</strong> against {heldout['controller']['mean_frame_f1']:.2f}
+    for the controller, and it transfers without retraining to hinged keys and to the two-arm robot. It is still
+    well short of the controller: it finds about two thirds of the notes and presses many wrong keys.</p>"""
+        if heldout
         else ""
     )
     page = f"""<!doctype html>
@@ -211,10 +220,7 @@ search with the same six runs reaches {wm['es']:.1f}.</p>"""
   <h2>Learning on top of the controller</h2>
   <div class="prose">
     {wm_text}
-    <p>A single 5-million-parameter transformer, trained by imitation on 66 minutes of the controller's
-    playing, plays three pieces it never saw with a mean frame F1 of <strong>{flow_unseen}</strong>, and transfers
-    without retraining to hinged keys and to the two-arm robot. It is still well short of the controller: it
-    presses far more wrong keys (31–90 per piece against 0–1).</p>
+    {flow_text}
   </div>
 </section>
 

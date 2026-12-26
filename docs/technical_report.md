@@ -23,9 +23,10 @@ wrong keys. Mean 20 Hz frame F1 is 0.815 and onset F1 is 0.954. On four complete
 capped at a real KUKA iiwa's 3.1 rad/s.
 
 On top of the pipeline we study three learned components:
-- A mirror-equivariant flow-matching transformer imitates the controller. It plays three
-  held-out pieces at a mean frame F1 of 0.78 with no controller in the loop, and transfers
-  without retraining to hinged keys and the dual-arm robot.
+- A mirror-equivariant flow-matching transformer imitates the controller. It plays 30 works
+  absent from its training data at a mean frame F1 of 0.705 (95% CI 0.667–0.742; controller
+  0.809) with no controller in the loop, and transfers without retraining to hinged keys and the
+  dual-arm robot.
 - A tactile TD-MPC2 world model adapts to severely perturbed physics in six rollouts: from 4/44
   to 43.6/44 notes, against 10.6/44 for model-free search with the same budget.
 - A learned fingering transition scorer improves agreement with held-out human fingerings
@@ -113,7 +114,12 @@ repeated black keys whose posture flip takes over 80 ms.
 repertoire it is much weaker (mean r = 0.44): fast passages show strike-to-strike variance that
 per-finger calibration cannot remove.
 
-*Neural policy* (3 held-out pieces):
+*Neural policy.* On 30 music21-corpus works absent from training (checked by work, not file):
+- mean frame F1 0.705 (95% CI 0.667–0.742) against 0.809 for the controller on the same excerpts;
+- onset F1 0.588, against 0.931 for the controller;
+- 68% of notes hit, about 120 wrong keys per 20 s excerpt.
+
+On the checkpoint's own 3 test pieces:
 - mean frame F1 0.779 on prismatic keys, 0.759 on hinged keys, 0.794 on the dual-arm robot,
   zero-shot;
 - onset F1 0.51–0.58;
@@ -154,10 +160,11 @@ ranges), it recovers 19.8/21 and 32/32.
    porting it, or evaluating those agents in our scene, is the single most important missing
    experiment.
 2. **Statistical power for the learned policy.**
-   - The zero-shot claim rests on 3 held-out pieces and one training seed.
-   - A credible version needs tens of held-out pieces (e.g. a held-out slice of the music21
-     corpus, or the RoboPianist-repertoire-150 test set), several training seeds, and
-     confidence intervals.
+   - The zero-shot result now covers 30 held-out works with bootstrap confidence intervals, but
+     still only one training seed and a narrow style range (Classical-era quartets, Bach
+     chorales).
+   - A credible version needs several training seeds and a stylistically broader held-out set,
+     such as the RoboPianist-repertoire-150 test split.
 3. **Simulation only.** The perturbation experiments stay inside the pretraining randomization
    ranges, and nothing has run on hardware. A sim-to-real claim needs either hardware results or
    out-of-distribution perturbations.
