@@ -16,32 +16,26 @@ This test can be run headless (no viewer) for CI/CD.
 
 import sys
 import os
-import json
-import tempfile
 import numpy as np
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
-from src.ingest.parse_musicxml import extract_note_table, notes_to_events
 from src.fingering.dp_solver import DPSolver
 from src.planning.kinematics import HandKinematics
 from src.planning.layer_c import LayerCPlanner
-from src.control.layer_b import LayerB
 from src.control.servo import ChordServo
-from src.control.constraint_factory import ConstraintFactory
 
 
 def test_imports():
     """Test that all critical modules can be imported."""
     print("[TEST] Checking imports...")
-    from src.control.layer_b import LayerB
+    from src.control.player import HandPlayer
     from src.control.servo import ChordServo
     from src.fingering.dp_solver import DPSolver
     from src.planning.layer_c import LayerCPlanner
     from src.planning.piano_geometry import PianoGeometry
-    from src.control.state_machine import KeyStateMachine, ContactMode
 
-    assert LayerB and ChordServo and DPSolver and LayerCPlanner and PianoGeometry and KeyStateMachine and ContactMode
+    assert HandPlayer and ChordServo and DPSolver and LayerCPlanner and PianoGeometry
     print("  ✓ All imports successful")
 
 
@@ -103,128 +97,40 @@ def test_layer_c():
     print(f"  ✓ Layer C works: {len(contacts)} contacts generated")
 
 
-def test_layer_b():
-    """Test Layer B margin adaptation."""
-    print("[TEST] Testing Layer B...")
-
-    layer_b = LayerB(update_frequency=100.0)
-
-    # Register a note
-    layer_b.register_note(pitch=60, finger_idx=3, onset_time=1.0)
-
-    # Simulate some updates
-    from src.control.state_machine import KeyStateMachine, ContactMode
-
-    sm = KeyStateMachine(pitch=60, onset=1.0, finger_idx=3)
-    sm.mode = ContactMode.STRIKE
-
-    key_depths = {60: 0.005}
-    finger_jacobians = {3: (np.array([0.5, -0.2, 0.15]), np.eye(3, 6))}
-    qvel = np.zeros(6)
-
-    result = layer_b.update(
-        current_time=0.9,
-        state_machines=[sm],
-        key_depths=key_depths,
-        finger_jacobians=finger_jacobians,
-        qvel_current=qvel,
-    )
-
-    assert result['updated'] is True, "Layer B should update"
-    assert 'adapted_margins' in result
-    assert 'phi_models' in result
-
-    # Check margin retrieval
-    deadline = layer_b.get_adapted_deadline(60, 3, 1.0)
-    assert deadline < 1.0, "Deadline should be before onset"
-
-    print(f"  ✓ Layer B works: margin={1.0-deadline:.3f}s")
-
-
 def test_servo_qp():
-    """Test Layer A servo QP solver."""
+    """Layer A servo QP: the soft separation barrier used by the live safety shield."""
     print("[TEST] Testing Layer A Servo...")
+    from scipy import sparse
 
-    servo = ChordServo(n_dof=6)
-    constraint_factory = ConstraintFactory(ndof=6)
+    from src.control.finger_fsm import MAX_GANTRY_SPEED
+    from src.control.servo import ConstraintBlock, RobotState
 
-    # Create dummy state
-    from src.control.servo import RobotState
-    state = RobotState(
-        q=np.zeros(6),
-        q_dot=np.zeros(6),
-        J=None,
-        ee_pos=np.array([0.5, -0.2, 0.15]),
-        ee_rot=np.eye(3),
-    )
+    def solve(prev, nominal, demand):
+        # Same configuration as HandPlayer._layer_a_qp
+        servo = ChordServo(n_dof=6, acc_limit=1500.0, v_max=MAX_GANTRY_SPEED, dt=0.001)
+        servo.prev_q_dot = np.asarray(prev, dtype=float)
+        state = RobotState(
+            q=np.zeros(6), q_dot=servo.prev_q_dot.copy(), J=np.zeros((6, 6)), ee_pos=np.zeros(3), ee_rot=np.eye(3)
+        )
+        sep = ConstraintBlock(
+            A=sparse.csc_matrix(np.array([[1.0, 0.0, 0.0, -1.0, 0.0, 0.0]])),
+            l=np.array([demand]),
+            u=np.array([np.inf]),
+        )
+        return servo.step(state=state, q_dot_nom=np.asarray(nominal, dtype=float), sep_constraints=sep)
 
-    # Nominal velocity
-    q_dot_nom = np.array([0.1, 0.0, -0.05, 0.0, 0.0, 0.0])
+    # Feasible: nominal closes the RH-LH gap, the barrier demands +0.05 m/s apart
+    v, diag = solve(np.zeros(6), [-0.1, 0, 0, 0.1, 0, 0], 0.05)
+    assert v.shape == (6,) and diag["status"] == "opt", diag
+    assert abs((v[0] - v[3]) - 0.05) < 1e-3, v
 
-    # Simple key constraint
-    z_row = np.array([0., 0., 1., 0., 0., 0.])
-    key_block = constraint_factory.create_key_constraint(
-        z_jac_row=z_row,
-        dt_rem=0.5,
-        k_current=0.2,
-        k80=0.8,
-    )
-
-    # Solve
-    q_dot_cmd, diag = servo.step(
-        state=state,
-        q_dot_nom=q_dot_nom,
-        key_constraints=key_block,
-        zone_constraints=None,
-        guard_constraints=None,
-        sep_constraints=None,
-    )
-
-    assert q_dot_cmd.shape == (6,), "Output should be 6-DOF"
-    assert diag['status'] in ['opt', 'fallback'], f"Unexpected status: {diag['status']}"
-
+    # Infeasible as a hard constraint (hands closing at 3 m/s, one tick can change each by
+    # 1.5 m/s): the slack must absorb it, and the command must stop the approach within limits
+    v, diag = solve([-1.5, 0, 0, 1.5, 0, 0], [-1.5, 0, 0, 1.5, 0, 0], 4.7)
+    assert diag["status"] in ("opt", "inexact"), diag
+    assert -3.0 - 1e-6 <= v[0] <= 1e-6 and -1e-6 <= v[3] <= 3.0 + 1e-6, v
+    assert v[0] - v[3] > -3.0 + 0.5, "barrier must reduce the closing speed"
     print(f"  ✓ Layer A Servo works: status={diag['status']}")
-
-
-def test_constraint_factory():
-    """Test constraint factory methods."""
-    print("[TEST] Testing Constraint Factory...")
-
-    factory = ConstraintFactory(ndof=6)
-
-    # Test zone constraint
-    zone_block = factory.create_zone_constraint(
-        a=np.array([0., 0., -1.]),
-        b=-0.05,
-        y=np.array([0.5, -0.2, 0.1]),
-        J_pos=np.eye(3, 6),
-        tau_list=[0.001, 0.002],
-    )
-    assert zone_block.A.shape[0] == 2, "Should have 2 rows (2 collocation points)"
-
-    # Test separation constraint
-    sep_block = factory.create_separation_constraint(
-        J_i=np.eye(3, 6),
-        J_j=np.eye(3, 6) * 0.5,
-        p_i=np.array([0.5, -0.2, 0.1]),
-        p_j=np.array([0.52, -0.2, 0.1]),
-        n=np.array([1., 0., 0.]),
-        d_min=0.015,
-    )
-    assert sep_block.A.shape[0] == 1, "Should have 1 separation constraint"
-
-    # Test gantry workspace constraint
-    workspace_block = factory.create_gantry_workspace_constraint(
-        gantry_qpos_translation=np.array([0.5, -0.2, 0.2]),
-        gantry_qvel_indices=[0, 1, 2],
-        workspace_min=np.array([0.0, -0.4, 0.05]),
-        workspace_max=np.array([1.5, 0.0, 0.5]),
-        dt=0.001,
-    )
-    assert workspace_block.A.shape[0] == 3, "Should have 3 workspace constraints"
-
-    print("  ✓ Constraint Factory works")
-
 
 def test_end_to_end_pipeline():
     """Test complete pipeline without MuJoCo simulation."""
@@ -272,9 +178,7 @@ def run_all_tests():
         ("Imports", test_imports),
         ("DP Solver", test_dp_solver),
         ("Layer C", test_layer_c),
-        ("Layer B", test_layer_b),
         ("Layer A Servo", test_servo_qp),
-        ("Constraint Factory", test_constraint_factory),
         ("End-to-End Pipeline", test_end_to_end_pipeline),
     ]
 

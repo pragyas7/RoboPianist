@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "robopianist"
-version = "0.4.0"
+version = "0.5.0"
 description = "Bimanual Shadow Hand & 62-DOF dual-arm piano planning, MuJoCo physics control, Flow Matching, and Tactile TD-MPC2."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -26,18 +26,19 @@ dependencies = [
 
 [project.optional-dependencies]
 torch = [
-  "torch>=2.1.0",
+  "torch>=2.4.0",
 ]
 rl = [
   "gymnasium>=0.29.0",
   "stable-baselines3>=2.0.0",
-  "torch>=2.1.0",
+  "torch>=2.4.0",
 ]
 demo = [
   "gradio>=4.0.0",
 ]
 dev = [
   "pytest>=7.4.0",
+  "ruff>=0.8.0",
 ]
 
 [project.scripts]
@@ -50,3 +51,11 @@ include = ["src*", "scripts*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+# Pyflakes: undefined names, unused imports/variables, redundant f-strings
+select = ["F"]

@@ -1,5 +1,4 @@
 # src/planning/piano_geometry.py
-import math
 from dataclasses import dataclass
 
 @dataclass

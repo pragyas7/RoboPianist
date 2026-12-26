@@ -2,7 +2,7 @@
 
 Executes full bimanual conservatory & official RoboPianist pieces end-to-end on
 `assets/scene_dual_arm.xml` (14 arm DOFs + 48 Shadow Hand DOFs = 62 robot DOFs,
-88 piano keys = 150 total DOFs, full Earth gravity -9.81 m/s^2, 62-DOF RNE
+88 piano keys + 1 sustain pedal = 151 total DOFs, full Earth gravity -9.81 m/s^2, 62-DOF RNE
 gravity comp, SE(3) OSQP whole-body IK with wrist+elbow separation, and active
 physical RH<->LH palm & same-hand inter-finger collision monitoring).
 

@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11"]
+        python-version: ["3.9", "3.10", "3.11", "3.12"]
 
     env:
       MUJOCO_GL: osmesa
@@ -47,19 +47,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip setuptools wheel
           python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-          python -m pip install -e .
+          python -m pip install -e ".[dev]"
+
+      - name: Lint (pyflakes rules)
+        run: ruff check src scripts tests
 
       - name: Verify robopianist CLI entry point
         run: robopianist --help
 
-      - name: Run Fingering tests
-        run: python tests/test_fingering.py
-
-      - name: Run Physics Play tests
-        run: python tests/test_play.py
-
-      - name: Run Integration tests
-        run: python tests/test_integration.py
-
-      - name: Run Parts 3/4/5, 62-DOF Dual-Arm, Flow, TD-MPC2 & PIG/Neuro-Symbolic tests
-        run: python tests/test_part3_4_5.py
+      - name: Run test suite
+        run: python -m pytest -q tests

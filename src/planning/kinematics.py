@@ -1,10 +1,9 @@
 import numpy as np
 import mujoco
 from typing import Dict, List, Tuple, Optional
-from dataclasses import dataclass
 import os
 
-from src.planning.piano_geometry import PianoGeometry, KeyLocation
+from src.planning.piano_geometry import PianoGeometry
 
 def resolve_model_path(model_path: Optional[str] = None) -> str:
     candidates: list[str] = []

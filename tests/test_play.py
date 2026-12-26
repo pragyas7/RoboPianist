@@ -5,7 +5,7 @@ import sys
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
-from src.control.player import KEY_DOWN, HandPlayer, load_events, schedule_notes
+from src.control.player import KEY_DOWN, HandPlayer, schedule_notes
 
 
 def _assert_pressed(result, pitches):

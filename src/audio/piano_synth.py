@@ -18,7 +18,7 @@ import shutil
 import subprocess
 import tempfile
 import wave
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.signal import fftconvolve, lfilter
