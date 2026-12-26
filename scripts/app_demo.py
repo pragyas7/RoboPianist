@@ -149,17 +149,16 @@ def run_concert_demo(
 
 def _format_metrics_markdown(metrics: Dict[str, Any]) -> str:
     return (
-        f"### Performance Report — `{metrics.get('score_name', 'score')}`\n"
-        f"- **Robot:** {metrics.get('robot_mode', 'Shadow Hands')}\n"
-        f"- **Notes Hit:** **{metrics.get('matched', 0)}/{metrics.get('planned', 0)}** "
-        f"({metrics.get('hit_pct', 0.0):.1f}%, strays: {metrics.get('strays', 0)}, omitted: {metrics.get('omitted', 0)})\n"
-        f"- **Official 20 Hz Frame F1 (Finger):** **{metrics.get('frame_f1_20hz', 0.0):.3f}**\n"
-        f"- **Physical CC64 Pedal 20 Hz F1:** **{metrics.get('pedal_f1_20hz', 0.0):.3f}**\n"
-        f"- **Strict ±50ms Onset F1:** **{metrics.get('onset_f1_50ms', 0.0):.3f}**\n"
-        f"- **Median Onset Latency:** {metrics.get('median_latency_ms', 0.0):.1f} ms | "
-        f"**Fingering Legality:** {metrics.get('fingering_legal_pct', 100.0):.1f}% | "
-        f"**Palm Collisions:** {metrics.get('hand_collisions', 0)}\n"
-        f"- **Clip Duration:** {metrics.get('duration_sec', 0.0):.2f}s | **Render Wall Time:** {metrics.get('wall_sec', 0.0):.2f}s\n"
+        f"### {metrics.get('score_name', 'score')}\n"
+        f"- Robot: {metrics.get('robot_mode', 'Shadow Hands')}\n"
+        f"- Notes hit: **{metrics.get('matched', 0)}/{metrics.get('planned', 0)}** "
+        f"({metrics.get('hit_pct', 0.0):.1f}%), wrong keys: {metrics.get('strays', 0)}, "
+        f"notes the fingering could not place: {metrics.get('omitted', 0)}\n"
+        f"- Frame F1 (20 Hz): **{metrics.get('frame_f1_20hz', 0.0):.3f}**, with pedal: {metrics.get('pedal_f1_20hz', 0.0):.3f}\n"
+        f"- Onset F1 (±50 ms): **{metrics.get('onset_f1_50ms', 0.0):.3f}**, "
+        f"median timing offset {metrics.get('median_latency_ms', 0.0):.1f} ms\n"
+        f"- Palm contacts: {metrics.get('hand_collisions', 0)}\n"
+        f"- Clip {metrics.get('duration_sec', 0.0):.1f} s, rendered in {metrics.get('wall_sec', 0.0):.1f} s\n"
     )
 
 
@@ -173,89 +172,92 @@ def _render_html_page(examples: List[Dict[str, str]]) -> str:
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>RoboPianist — Interactive MuJoCo Piano Studio</title>
+  <title>RoboPianist studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet">
   <style>
-    :root {{ --bg: #0b1018; --card: #131c29; --border: #24344a; --accent: #ffd15c; --cyan: #5ec8ff; --text: #e6edf5; --muted: #98aec8; }}
+    :root {{ --bg: #0E1A2A; --card: #13243A; --border: #24384F; --accent: #F2B233; --cyan: #3FC1EE; --text: #EDE6D6; --muted: #8FA3B8; }}
     * {{ box-sizing: border-box; }}
     body {{ margin: 0; padding: 28px 20px 56px; background: var(--bg); color: var(--text);
-           font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }}
+           font-family: 'IBM Plex Sans', system-ui, -apple-system, sans-serif; }}
+    :focus-visible {{ outline: 2px solid var(--cyan); outline-offset: 2px; }}
     .wrap {{ max-width: 1080px; margin: 0 auto; }}
-    h1 {{ margin: 0 0 6px; color: var(--accent); font-size: 1.9rem; }}
-    p.sub {{ margin: 0 0 22px; color: var(--muted); line-height: 1.5; }}
+    h1 {{ margin: 0 0 6px; font: 500 2.6rem/1.1 'Cormorant Garamond', Georgia, serif; }}
+    p.sub {{ margin: 0 0 22px; color: var(--muted); line-height: 1.5; max-width: 44rem; }}
     .grid {{ display: grid; grid-template-columns: 360px 1fr; gap: 20px; align-items: start; }}
     @media (max-width: 860px) {{ .grid {{ grid-template-columns: 1fr; }} }}
     .panel {{ background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }}
-    label {{ display: block; font-size: 0.85rem; color: var(--cyan); margin: 12px 0 6px; font-weight: 600; }}
+    label {{ display: block; font-size: 0.88rem; color: var(--muted); margin: 12px 0 6px; font-weight: 500; }}
     select, input[type=file], input[type=number] {{
       width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid #2e425e;
-      background: #0e1622; color: var(--text); font-size: 0.92rem;
+      background: var(--bg); color: var(--text); font-size: 0.92rem; font-family: inherit;
     }}
     .row {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }}
     .check {{ display: flex; align-items: center; gap: 8px; margin-top: 14px; color: var(--text); font-size: 0.92rem; cursor: pointer; }}
     button {{
       margin-top: 18px; width: 100%; padding: 12px 16px; border: 0; border-radius: 10px;
-      background: linear-gradient(135deg, #ffd15c, #ff9f43); color: #101620;
-      font-weight: 700; font-size: 0.98rem; cursor: pointer;
+      background: var(--accent); color: var(--bg);
+      font-weight: 500; font-size: 1rem; font-family: inherit; cursor: pointer; border-radius: 999px;
     }}
     button:disabled {{ opacity: 0.55; cursor: wait; }}
     .status {{ margin-top: 12px; font-size: 0.86rem; color: var(--muted); min-height: 20px; }}
     video, img.preview {{ width: 100%; border-radius: 10px; background: #000; border: 1px solid var(--border); }}
     .kpis {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 10px; margin-top: 14px; }}
-    .kpi {{ background: #0e1622; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }}
-    .kpi .lbl {{ font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }}
-    .kpi .val {{ font-size: 1.25rem; font-weight: 700; color: var(--accent); margin-top: 3px; }}
+    .kpi {{ background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }}
+    .kpi .lbl {{ font-size: 0.82rem; color: var(--muted); }}
+    .kpi .val {{ font-size: 1.25rem; font-weight: 500; color: var(--text); margin-top: 3px; font-variant-numeric: tabular-nums; }}
     .empty {{ padding: 64px 20px; text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: 10px; }}
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h1>RoboPianist — Interactive MuJoCo Piano Studio</h1>
+    <h1>RoboPianist studio</h1>
     <p class="sub">
-      Upload any MusicXML (<code>.mxl</code>, <code>.musicxml</code>) or MIDI (<code>.mid</code>) score—or pick a conservatory piece—to run bimanual Viterbi DP fingering, full-gravity MuJoCo physics (Gantry Shadow Hands or 62-DOF Dual-Arm Robot), Salamander Grand audio, and official 20 Hz F1 evaluation.
+      Pick a piece or upload a MusicXML or MIDI score. The robot chooses its fingering, plays the piece in MuJoCo, and you get the video with sound and a report of how accurately it played.
     </p>
     <div class="grid">
       <div class="panel">
-        <label for="example">Built-in Conservatory Score</label>
+        <label for="example">Piece</label>
         <select id="example">{opts}</select>
 
-        <label for="file">Or Upload Your Own (.mxl / .musicxml / .mid / .json)</label>
+        <label for="file">Or upload a score (.mxl, .musicxml, .mid, or a plan .json)</label>
         <input id="file" type="file" accept=".mxl,.musicxml,.xml,.mid,.midi,.json"/>
 
         <div class="row">
           <div>
             <label for="hands">Hands</label>
             <select id="hands">
-              <option value="both" selected>Both Hands</option>
-              <option value="right">Right Hand</option>
-              <option value="left">Left Hand</option>
+              <option value="both" selected>Both hands</option>
+              <option value="right">Right hand</option>
+              <option value="left">Left hand</option>
             </select>
           </div>
           <div>
-            <label for="max_seconds">Clip Limit (sec)</label>
+            <label for="max_seconds">Clip length (seconds)</label>
             <input id="max_seconds" type="number" min="2" max="45" step="1" value="10"/>
           </div>
         </div>
 
         <label class="check">
           <input id="dual_arm" type="checkbox"/>
-          <span>Use True 62-DOF Dual 7-DOF Arm + Shadow Hand Robot</span>
+          <span>Play on the two-arm robot</span>
         </label>
         <label class="check">
           <input id="hinged" type="checkbox"/>
-          <span>Back-Pivoted Hinged Piano Keys</span>
+          <span>Use hinged piano keys</span>
         </label>
         <label class="check">
           <input id="use_flow" type="checkbox"/>
-          <span>Use Z2 Flow Transformer v2 Policy (if checkpoint present)</span>
+          <span>Use the neural policy (needs outputs/flow_mirror_v2.pt)</span>
         </label>
 
-        <button id="runBtn" onclick="runDemo()">Perform in MuJoCo &amp; Render Video</button>
+        <button id="runBtn" onclick="runDemo()">Play</button>
         <div id="status" class="status">Ready.</div>
       </div>
 
       <div class="panel">
         <div id="stage" class="empty">
-          Choose a piece on the left and click <strong>Perform in MuJoCo</strong> to generate a synced concert video + 20 Hz F1 telemetry.
+          Pick a piece and press <strong>Play</strong>. The video and the accuracy report appear here.
         </div>
         <div id="kpis" class="kpis" style="display:none;"></div>
       </div>
@@ -274,7 +276,7 @@ async function runDemo() {{
   const policy = document.getElementById('use_flow').checked ? 'flow' : 'nominal';
 
   btn.disabled = true;
-  status.textContent = 'Planning fingering, simulating MuJoCo physics & rendering video...';
+  status.textContent = 'Playing. This takes about as long as the clip.';
 
   try {{
     let resp;
@@ -315,16 +317,16 @@ async function runDemo() {{
     const kpis = document.getElementById('kpis');
     kpis.style.display = 'grid';
     kpis.innerHTML = `
-      <div class="kpi"><div class="lbl">Notes Hit</div><div class="val">${{m.matched}}/${{m.planned}} (${{m.hit_pct}}%)</div></div>
-      <div class="kpi"><div class="lbl">20 Hz F1 (Finger)</div><div class="val">${{m.frame_f1_20hz.toFixed(3)}}</div></div>
-      <div class="kpi"><div class="lbl">CC64 Pedal F1</div><div class="val">${{m.pedal_f1_20hz.toFixed(3)}}</div></div>
-      <div class="kpi"><div class="lbl">&plusmn;50ms Onset F1</div><div class="val">${{m.onset_f1_50ms.toFixed(3)}}</div></div>
-      <div class="kpi"><div class="lbl">Strays / Collisions</div><div class="val">${{m.strays}} / ${{m.hand_collisions}}</div></div>
-      <div class="kpi"><div class="lbl">Median Latency</div><div class="val">${{m.median_latency_ms}} ms</div></div>
+      <div class="kpi"><div class="lbl">Notes hit</div><div class="val">${{m.matched}}/${{m.planned}} (${{m.hit_pct}}%)</div></div>
+      <div class="kpi"><div class="lbl">Frame F1 (20 Hz)</div><div class="val">${{m.frame_f1_20hz.toFixed(3)}}</div></div>
+      <div class="kpi"><div class="lbl">Frame F1 with pedal</div><div class="val">${{m.pedal_f1_20hz.toFixed(3)}}</div></div>
+      <div class="kpi"><div class="lbl">Onset F1 (&plusmn;50 ms)</div><div class="val">${{m.onset_f1_50ms.toFixed(3)}}</div></div>
+      <div class="kpi"><div class="lbl">Wrong keys / palm contacts</div><div class="val">${{m.strays}} / ${{m.hand_collisions}}</div></div>
+      <div class="kpi"><div class="lbl">Median timing offset</div><div class="val">${{m.median_latency_ms}} ms</div></div>
     `;
     status.textContent = `Done in ${{m.wall_sec}}s (${{m.robot_mode}}).`;
   }} catch (err) {{
-    status.textContent = 'Error: ' + err.message;
+    status.textContent = 'Could not play this score: ' + err.message;
   }} finally {{
     btn.disabled = false;
   }}
@@ -499,7 +501,7 @@ def launch_gradio_demo(host: str = "127.0.0.1", port: int = 7860, share: bool = 
     def _run(upload_file, example_label, hands, dual_arm, max_seconds):
         score_path = upload_file if upload_file else ex_map.get(example_label)
         if not score_path:
-            raise gr.Error("Please upload a score file or select a built-in piece.")
+            raise gr.Error("Pick a piece or upload a score to play.")
         res = run_concert_demo(
             score_path,
             hands=hands,
@@ -508,27 +510,26 @@ def launch_gradio_demo(host: str = "127.0.0.1", port: int = 7860, share: bool = 
         )
         return res["video"], _format_metrics_markdown(res["metrics"])
 
-    with gr.Blocks(title="RoboPianist — Interactive MuJoCo Piano Studio") as demo:
-        gr.Markdown("# RoboPianist — Interactive MuJoCo Piano Studio")
+    with gr.Blocks(title="RoboPianist studio") as demo:
+        gr.Markdown("# RoboPianist studio")
         gr.Markdown(
-            "Drop any `.mxl` / `.musicxml` / `.mid` score to run bimanual Viterbi DP fingering, "
-            "full-gravity MuJoCo simulation (Gantry Shadow Hands or 62-DOF Dual-Arm Robot), "
-            "Salamander Grand audio, and official 20 Hz F1 telemetry."
+            "Pick a piece or upload a MusicXML or MIDI score. The robot chooses its fingering, plays the "
+            "piece in MuJoCo, and you get the video with sound and a report of how accurately it played."
         )
         with gr.Row():
             with gr.Column(scale=1):
                 example_dd = gr.Dropdown(
                     choices=list(ex_map.keys()),
                     value=list(ex_map.keys())[0] if ex_map else None,
-                    label="Built-in Conservatory Score",
+                    label="Piece",
                 )
-                upload = gr.File(label="Or Upload Score (.mxl / .musicxml / .mid / .json)", type="filepath")
+                upload = gr.File(label="Or upload a score (.mxl, .musicxml, .mid, or a plan .json)", type="filepath")
                 hands = gr.Radio(["both", "right", "left"], value="both", label="Hands")
-                dual_arm = gr.Checkbox(value=False, label="True 62-DOF Dual 7-DOF Arm + Shadow Hand Robot")
-                max_sec = gr.Slider(3, 30, value=10, step=1, label="Clip Length Limit (seconds)")
-                run_btn = gr.Button("Perform in MuJoCo & Render Video", variant="primary")
+                dual_arm = gr.Checkbox(value=False, label="Play on the two-arm robot")
+                max_sec = gr.Slider(3, 30, value=10, step=1, label="Clip length (seconds)")
+                run_btn = gr.Button("Play", variant="primary")
             with gr.Column(scale=2):
-                video_out = gr.Video(label="Synced 3D MuJoCo Performance")
+                video_out = gr.Video(label="Performance")
                 report_out = gr.Markdown()
 
         run_btn.click(
