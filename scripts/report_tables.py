@@ -227,6 +227,47 @@ def tdmpc2() -> None:
     print()
 
 
+ABLATION_LABELS = {
+    "full": "Full system",
+    "no_predictive": "No predictive fast-passage trigger",
+    "no_lead_adaptation": "No online strike-lead adaptation",
+    "no_shield": "No QP palm-separation shield",
+    "no_hover": "No crossing hover",
+    "no_bimanual_safety": "Neither shield nor hover",
+    "no_chord_sharing": "No two-staff chord sharing",
+    "no_chord_rolling": "No chord rolling",
+}
+
+
+def ablations() -> None:
+    rows = []
+    for name, label in ABLATION_LABELS.items():
+        path = os.path.join(REPO_ROOT, "outputs", "ablations", f"{name}.json")
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                rows.append((label, json.load(f)))
+    if not rows:
+        _load("outputs/ablations/full.json")
+        return
+    print("| Configuration (16-piece suite) | Notes hit | Omitted | 20 Hz F1 | ±50 ms onset F1 | Strays | Palm-contact steps |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for label, d in rows:
+        col = sum(p.get("collisions", 0) for p in d["pieces"])
+        print(
+            f"| {label} | {d['total_matched']:,}/{d['total_planned']:,} | {d['total_omitted']} | "
+            f"{_f(d['mean_frame_f1_20hz'])} | {_f(d['mean_onset_f1_50ms'])} | {d['total_strays']} | {col:,} |"
+        )
+    dyn = _load("outputs/ablations/dynamics_no_velocity_calibration.json")
+    ref = _load("outputs/dynamics_bench.json")
+    if dyn and ref:
+        print(
+            f"\nOnline velocity calibration (`bench-dynamics`): repertoire physical r {_f(ref['mean_phys_pearson_r'])} "
+            f"with, {_f(dyn['mean_phys_pearson_r'])} without; staircase r {_f(ref['staircase']['phys_pearson_r'])} "
+            f"with, {_f(dyn['staircase']['phys_pearson_r'])} without."
+        )
+    print()
+
+
 SECTIONS: Dict[str, Callable[[], None]] = {
     "conservatory": conservatory,
     "full-length": full_length,
@@ -234,6 +275,7 @@ SECTIONS: Dict[str, Callable[[], None]] = {
     "dynamics": dynamics,
     "fingering": fingering,
     "tdmpc2": tdmpc2,
+    "ablations": ablations,
 }
 
 
