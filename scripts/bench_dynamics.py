@@ -74,12 +74,19 @@ def run_staircase_calibration() -> Dict[str, object]:
     print("=== 7-Step ppp -> fff Physical Key-Strike Velocity Calibration ===")
     print("| Marking | Score Vel | White C4 Phys Vel | Black C#4 Phys Vel | Blended Mean |")
     print("| --- | ---: | ---: | ---: | ---: |")
+    def _vel_at(strike_events, onset: float, pitch: int) -> int:
+        # Strike of `pitch` nearest the planned onset (0 if missed), so one miss or stray
+        # does not shift every later row of the table.
+        near = [e for e in strike_events if e[1] == pitch and abs(e[0] - onset) <= 0.25]
+        return int(min(near, key=lambda e: abs(e[0] - onset))[2]) if near else 0
+
     steps = []
     for idx, (label, vel) in enumerate(STAIRCASE_LEVELS):
-        p_w = res.phys_strike_events[2 * idx][2] if 2 * idx < len(res.phys_strike_events) else 0
-        p_b = res.phys_strike_events[2 * idx + 1][2] if 2 * idx + 1 < len(res.phys_strike_events) else 0
-        b_w = res.strike_events[2 * idx][2] if 2 * idx < len(res.strike_events) else 0
-        b_b = res.strike_events[2 * idx + 1][2] if 2 * idx + 1 < len(res.strike_events) else 0
+        (t_w, pitch_w, _), (t_b, pitch_b, _) = planned[2 * idx], planned[2 * idx + 1]
+        p_w = _vel_at(res.phys_strike_events, t_w, pitch_w)
+        p_b = _vel_at(res.phys_strike_events, t_b, pitch_b)
+        b_w = _vel_at(res.strike_events, t_w, pitch_w)
+        b_b = _vel_at(res.strike_events, t_b, pitch_b)
         steps.append({"marking": label, "score_vel": vel, "phys_white": p_w, "phys_black": p_b})
         print(f"| {label} | {vel} | {p_w} | {p_b} | {0.5 * (b_w + b_b):.1f} |")
 
@@ -133,9 +140,10 @@ def run_repertoire_dynamics(json_out: str = "outputs/dynamics_bench.json") -> Di
             "matched": dm.num_matched,
             "planned": len(planned),
             "score_vel_range": round(dm.score_vel_range, 1),
-            "phys_pearson_r": round(dm.phys_pearson_r, 4),
+            # A correlation is undefined when the score asks for a single velocity throughout
+            "phys_pearson_r": round(dm.phys_pearson_r, 4) if dm.score_vel_range > 0 else None,
             "phys_vel_mae": round(dm.phys_vel_mae, 2),
-            "blended_pearson_r": round(dm.blended_pearson_r, 4),
+            "blended_pearson_r": round(dm.blended_pearson_r, 4) if dm.score_vel_range > 0 else None,
             "blended_vel_mae": round(dm.blended_vel_mae, 2),
             "pedal_iou": round(dm.pedal_iou, 4),
         }
@@ -146,13 +154,14 @@ def run_repertoire_dynamics(json_out: str = "outputs/dynamics_bench.json") -> Di
             f"{dm.blended_pearson_r:.3f} | {dm.blended_vel_mae:.1f} | {dm.pedal_iou:.3f} |"
         )
 
-    mean_pr = float(np.mean([r["phys_pearson_r"] for r in rows])) if rows else 0.0
+    with_r = [r for r in rows if r["phys_pearson_r"] is not None]
+    mean_pr = float(np.mean([r["phys_pearson_r"] for r in with_r])) if with_r else 0.0
     mean_pmae = float(np.mean([r["phys_vel_mae"] for r in rows])) if rows else 0.0
-    mean_br = float(np.mean([r["blended_pearson_r"] for r in rows])) if rows else 0.0
+    mean_br = float(np.mean([r["blended_pearson_r"] for r in with_r])) if with_r else 0.0
     mean_bmae = float(np.mean([r["blended_vel_mae"] for r in rows])) if rows else 0.0
     mean_piou = float(np.mean([r["pedal_iou"] for r in rows])) if rows else 0.0
     print(
-        f"\nMEAN REPERTOIRE DYNAMICS ({len(rows)} pieces): "
+        f"\nMEAN REPERTOIRE DYNAMICS ({len(rows)} pieces; r over the {len(with_r)} with varying score velocity): "
         f"Pure-Phys r={mean_pr:.3f} (MAE={mean_pmae:.1f}), "
         f"Blended r={mean_br:.3f} (MAE={mean_bmae:.1f}), CC64 Pedal IoU={mean_piou:.3f}"
     )
@@ -160,6 +169,7 @@ def run_repertoire_dynamics(json_out: str = "outputs/dynamics_bench.json") -> Di
     payload = {
         "staircase": staircase,
         "repertoire": rows,
+        "num_pieces_with_r": len(with_r),
         "mean_phys_pearson_r": round(mean_pr, 4),
         "mean_phys_vel_mae": round(mean_pmae, 2),
         "mean_blended_pearson_r": round(mean_br, 4),

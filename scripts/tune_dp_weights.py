@@ -1,9 +1,10 @@
 """Coordinate-descent / random-search optimizer for Viterbi DP fingering weights.
 
-Evaluates candidate cost parameters in `src/fingering/heuristics.py` against
-the quantitative fingering suite (`scripts/eval_fingering.py`, plus optional
-`--pig-dir` Nakamura PIG corpus) and reports the highest-agreement parameter set
-while maintaining 100% Shadow Hand biomechanical legality.
+Evaluates candidate cost parameters in `src/fingering/heuristics.py` on a tuning split
+(the 8 extended-only passages of `scripts/eval_fingering.py`, plus the optional `--pig-dir`
+Nakamura PIG corpus), keeps the highest-agreement set that maintains 100% Shadow Hand
+biomechanical legality, and reports the 12-passage core pedagogy suite as a held-out check.
+The tuned weights are printed, not written back.
 
 Usage:
     PYTHONPATH=. python scripts/tune_dp_weights.py --trials 20
@@ -15,18 +16,28 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from typing import Dict, Optional
+from typing import Dict, Optional, Set
 
 import numpy as np
 
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 import src.fingering.heuristics as H
-from scripts.eval_fingering import evaluate_suite
+from scripts.eval_fingering import _builtin_suite, evaluate_suite
 
 
-def _score_suite(pig_dir: Optional[str] = None) -> Dict[str, float]:
-    rows = evaluate_suite(pig_dir=pig_dir)
+def _core_passage_names() -> Set[str]:
+    return {p.name for p in _builtin_suite(extended=False)}
+
+
+def _score_suite(pig_dir: Optional[str] = None, split: str = "tune") -> Dict[str, float]:
+    """Score the DP on the tuning split (the 8 extended-only passages, plus PIG if given) or on
+    the held-out 12-passage core pedagogy suite the README reports (`split="core"`)."""
+    core = _core_passage_names()
+    if split == "core":
+        rows = [r for r in evaluate_suite(extended=False) if r["name"] in core]
+    else:
+        rows = [r for r in evaluate_suite(pig_dir=pig_dir, extended=True) if r["name"] not in core]
     tot_ex = sum(r["notes_exact"] for r in rows)
     tot_n = sum(r["notes_total"] for r in rows)
     legal_min = min(r["legal_pct"] for r in rows) if rows else 0.0
@@ -94,9 +105,22 @@ def tune_weights(
     H.THUMB_CROSS_COST.update(orig_cross)
 
     print(
-        f"[tune_dp] Best found: {best_metrics['notes_exact']}/{best_metrics['notes_total']} "
+        f"[tune_dp] Best on tuning split: {best_metrics['notes_exact']}/{best_metrics['notes_total']} "
         f"({best_metrics['note_acc']:.2f}%) | bias={best_bias} cross={best_cross}"
     )
+    # Report the held-out core suite under the best weights (then restore the originals)
+    core_base = _score_suite(split="core")
+    H.FINGER_BIAS.update(best_bias)
+    H.THUMB_CROSS_COST.update(best_cross)
+    core_best = _score_suite(split="core")
+    H.FINGER_BIAS.update(orig_bias)
+    H.THUMB_CROSS_COST.update(orig_cross)
+    print(
+        f"[tune_dp] Held-out core suite: {core_base['notes_exact']}/{core_base['notes_total']} "
+        f"({core_base['note_acc']:.2f}%) with current weights -> {core_best['notes_exact']}/"
+        f"{core_best['notes_total']} ({core_best['note_acc']:.2f}%) with best weights"
+    )
+    best_metrics["core_heldout_note_acc"] = core_best["note_acc"]
     return best_metrics
 
 

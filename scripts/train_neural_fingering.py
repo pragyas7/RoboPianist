@@ -27,7 +27,7 @@ import os
 import sys
 import time
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
 
@@ -72,6 +72,37 @@ def _split_annotated_chronological(
     return evs[:cut_idx], evs[cut_idx:]
 
 
+
+def _passage_family(name: str) -> str:
+    """Pattern family of a built-in passage. Transition features are pitch-invariant and mirror
+    the LH onto the RH, so transposed or mirrored copies of a pattern are near-duplicates and
+    must share a CV fold."""
+    if "Chromatic" in name:
+        return "chromatic"
+    if "Scale" in name:
+        return "diatonic_scale"
+    if "Arpeggio" in name:
+        return "arpeggio"
+    if "Triads & Octaves" in name:
+        return "triads_octaves"
+    return name
+
+
+def _family_folds(passages, n_folds: int) -> List[int]:
+    """Assign whole pattern families to folds, largest first, balancing note counts."""
+    families: Dict[str, List[int]] = {}
+    for i, p in enumerate(passages):
+        families.setdefault(_passage_family(p.name), []).append(i)
+    fold_notes = [0] * n_folds
+    fold_of = [0] * len(passages)
+    size = lambda idxs: sum(len(passages[i].pitches) for i in idxs)
+    for _, idxs in sorted(families.items(), key=lambda kv: (-size(kv[1]), kv[0])):
+        fold = min(range(n_folds), key=lambda f: (fold_notes[f], f))
+        for i in idxs:
+            fold_of[i] = fold
+        fold_notes[fold] += size(idxs)
+    return fold_of
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train & evaluate Z2 Neuro-Symbolic DP Fingering Scorer.")
     parser.add_argument("--pig-dir", default=None, help="Optional Nakamura PIG v1.2 directory.")
@@ -86,6 +117,7 @@ def main() -> None:
     parser.add_argument("--weight-decay", type=float, default=3e-2)
     parser.add_argument("--bio-prior-weight", type=float, default=0.25)
     parser.add_argument("--val-frac", type=float, default=0.15, help="Per-sequence chronological early-stopping tail.")
+    parser.add_argument("--seed", type=int, default=0, help="Offset added to every training seed (0 = reference run).")
     parser.add_argument("--out", default="outputs/neural_fingering.pt")
     parser.add_argument("--json-out", default="outputs/fingering_bench.json")
     args = parser.parse_args()
@@ -119,7 +151,7 @@ def main() -> None:
     }
 
     # ------------------------------------------------------------------
-    # 1. 5-Fold Passage-Disjoint Cross-Validation on 20-Passage Suite
+    # 1. 5-Fold Pattern-Family-Disjoint Cross-Validation on 20-Passage Suite
     # ------------------------------------------------------------------
     passages = _builtin_suite(extended=True)
     n_folds = 5
@@ -127,12 +159,13 @@ def main() -> None:
     ns_cv_ex = ns_cv_tot = 0
     ns_cv_legal: List[float] = []
 
+    fold_of = _family_folds(passages, n_folds)
     for fold in range(n_folds):
-        val_p = [p for i, p in enumerate(passages) if i % n_folds == fold]
-        trn_p = [p for i, p in enumerate(passages) if i % n_folds != fold]
+        val_p = [p for i, p in enumerate(passages) if fold_of[i] == fold]
+        trn_p = [p for i, p in enumerate(passages) if fold_of[i] != fold]
         trn_seqs = [_passage_to_events(p) for p in trn_p]
-        sc_fold = _new_scorer(seed=7 + fold)
-        _fit(sc_fold, trn_seqs, seed=7 + fold)
+        sc_fold = _new_scorer(seed=7 + fold + args.seed)
+        _fit(sc_fold, trn_seqs, seed=7 + fold + args.seed)
         for p in val_p:
             hand, ref_evs = _passage_to_events(p)
             r_sym = evaluate_events(p.name, hand, ref_evs)
@@ -146,7 +179,7 @@ def main() -> None:
     sym_cv_acc = 100.0 * sym_cv_ex / max(1, sym_cv_tot)
     ns_cv_acc = 100.0 * ns_cv_ex / max(1, ns_cv_tot)
     print(
-        f"[5-Fold Passage-Disjoint Conservatory CV | 20 passages, {sym_cv_tot} notes]\n"
+        f"[5-Fold Pattern-Family-Disjoint Conservatory CV | 20 passages, {sym_cv_tot} notes]\n"
         f"  Symbolic Biomechanical DP : {sym_cv_ex}/{sym_cv_tot} ({sym_cv_acc:.2f}%), legality=100.0%\n"
         f"  Neuro-Symbolic DP (Z2)    : {ns_cv_ex}/{ns_cv_tot} ({ns_cv_acc:.2f}%), legality={np.mean(ns_cv_legal):.1f}%"
     )
@@ -191,8 +224,8 @@ def main() -> None:
 
     if mxl_test_items:
         # Train Z2 scorer on conservatory suite + first 70% of annotated MusicXML scores
-        sc_mxl = _new_scorer(seed=17)
-        fit_st = _fit(sc_mxl, [_passage_to_events(p) for p in passages] + mxl_train_seqs, seed=17)
+        sc_mxl = _new_scorer(seed=17 + args.seed)
+        fit_st = _fit(sc_mxl, [_passage_to_events(p) for p in passages] + mxl_train_seqs, seed=17 + args.seed)
         mxl_sym_ex = mxl_sym_tot = mxl_ns_ex = mxl_ns_tot = 0
         mxl_rows: List[Dict[str, Any]] = []
         print("\n=== Real Published Human-Pianist MusicXML <fingering> Held-Out 30% Benchmark ===")
@@ -261,8 +294,8 @@ def main() -> None:
                 if lh_e:
                     pig_train_seqs.append(("left", lh_e))
 
-        sc_pig = _new_scorer(seed=23)
-        pig_fit = _fit(sc_pig, pig_train_seqs, seed=23)
+        sc_pig = _new_scorer(seed=23 + args.seed)
+        pig_fit = _fit(sc_pig, pig_train_seqs, seed=23 + args.seed)
 
         # Evaluate both Symbolic DP and Neuro-Symbolic DP on the held-out 20% PIG pieces
         import tempfile
@@ -301,8 +334,8 @@ def main() -> None:
     # 4. Fit & Save Final Deployable Checkpoint on Full Available Corpus
     # ------------------------------------------------------------------
     full_seqs = [_passage_to_events(p) for p in passages] + mxl_all_seqs + pig_train_seqs
-    final_scorer = _new_scorer(seed=42)
-    final_stats = _fit(final_scorer, full_seqs, seed=42)
+    final_scorer = _new_scorer(seed=42 + args.seed)
+    final_stats = _fit(final_scorer, full_seqs, seed=42 + args.seed)
     final_scorer.save(args.out)
     wall = time.perf_counter() - t0
     print(

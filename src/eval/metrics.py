@@ -447,12 +447,24 @@ def compute_robopianist_f1(
     """
     import numpy as np
 
-    played = np.asarray(key_roll_20hz, dtype=bool)
-    if played.ndim != 2 or played.shape[1] != 88:
-        played = np.zeros((1, 88), dtype=bool)
-    n_frames = played.shape[0]
-    target = np.zeros((n_frames, 88), dtype=bool)
     dt_frame = 1.0 / float(fps)
+    if key_roll_20hz is None:
+        played = np.zeros((0, 88), dtype=bool)
+    else:
+        played = np.asarray(key_roll_20hz, dtype=bool)
+        if played.ndim != 2 or played.shape[1] != 88:
+            raise ValueError(f"key_roll_20hz must have shape (T, 88), got {played.shape}")
+    # Score every planned frame: a roll that stops before the last release counts the missing
+    # frames as silence (misses) rather than silently dropping those notes.
+    last_frame = max(
+        (max(int(round(float(on) / dt_frame)) + 1, int(round(float(rel) / dt_frame)))
+         for p, on, rel in planned_notes if 0 <= int(p) - 21 < 88),
+        default=0,
+    )
+    n_frames = max(played.shape[0], last_frame, 1)
+    if played.shape[0] < n_frames:
+        played = np.concatenate([played, np.zeros((n_frames - played.shape[0], 88), dtype=bool)])
+    target = np.zeros((n_frames, 88), dtype=bool)
 
     for pitch, onset, release in planned_notes:
         col = int(pitch) - 21
@@ -471,24 +483,27 @@ def compute_robopianist_f1(
     f_rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
     f_f1 = (2.0 * f_prec * f_rec / (f_prec + f_rec)) if (f_prec + f_rec) > 0 else 0.0
 
-    # Strict ±50ms mir_eval-style one-to-one onset F1
+    # Strict ±50ms mir_eval-style one-to-one onset F1 (maximum matching). Per pitch, with both
+    # lists sorted, pairing each planned onset with the earliest unused strike inside its window
+    # is optimal for this interval matching (a nearest-strike greedy can strand later notes).
     sorted_planned = sorted(planned_notes, key=lambda x: (x[1], x[0]))
     sorted_strikes = sorted(strikes, key=lambda x: (x[0], x[1]))
-    used = [False] * len(sorted_strikes)
+    strikes_by_pitch: Dict[int, List[float]] = {}
+    for st_t, st_p in sorted_strikes:
+        strikes_by_pitch.setdefault(int(st_p), []).append(float(st_t))
+    next_free: Dict[int, int] = {}
     matched_errs: List[float] = []
     for pitch, onset, _ in sorted_planned:
-        best_i = None
-        best_err = onset_tol + 1e-9
-        for i, (st_t, st_p) in enumerate(sorted_strikes):
-            if used[i] or st_p != pitch:
-                continue
-            err = abs(st_t - onset)
-            if err <= onset_tol and err < best_err:
-                best_err = err
-                best_i = i
-        if best_i is not None:
-            used[best_i] = True
-            matched_errs.append(best_err)
+        times = strikes_by_pitch.get(int(pitch))
+        if not times:
+            continue
+        j = next_free.get(int(pitch), 0)
+        while j < len(times) and times[j] < float(onset) - onset_tol - 1e-9:
+            j += 1
+        if j < len(times) and times[j] <= float(onset) + onset_tol + 1e-9:
+            matched_errs.append(abs(times[j] - float(onset)))
+            j += 1
+        next_free[int(pitch)] = j
 
     o_tp = len(matched_errs)
     o_prec = o_tp / len(sorted_strikes) if sorted_strikes else 0.0
